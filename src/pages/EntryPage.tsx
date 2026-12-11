@@ -7,11 +7,15 @@ import {
   listAccounts,
   listAssets,
   listCategories,
+  listInvestmentTxns,
 } from "../lib/db";
+import { computeHolding } from "../lib/analytics";
 import { todayStr } from "../lib/format";
 import {
+  fetchFundHistory,
   fetchFundInfo,
   fetchStockInfo,
+  navForPurchase,
   navOnDate,
   toTencentCode,
 } from "../lib/market";
@@ -35,6 +39,19 @@ const INV_TABS: { key: InvestTxnType; label: string }[] = [
   { key: "sell", label: "赎回" },
   { key: "dividend", label: "红利再投" },
 ];
+
+/** 两个日期相差几天（用于判断净值点是否落在可接受的确认窗口内） */
+function dayGap(a: string, b: string): number {
+  return Math.abs((new Date(a).getTime() - new Date(b).getTime()) / 86400000);
+}
+
+/** 金额/份额千分位，避免一长串数字看不出量级 */
+function fmtNum(n: number, d = 2): string {
+  return n.toLocaleString("zh-CN", {
+    minimumFractionDigits: d,
+    maximumFractionDigits: d,
+  });
+}
 
 export default function EntryPage() {
   const [mode, setMode] = useState<"cash" | "invest">("cash");
@@ -137,25 +154,182 @@ export default function EntryPage() {
     text: string;
   } | null>(null);
   const [invSaving, setInvSaving] = useState(false);
+  /**
+   * 记账方式（三种）。
+   * - shares：原记法，填净值 + 份额（赎回必须用它，红利再投也行）
+   * - amount：按金额记，份额由申购日净值折算（2026-10-19 加，解决"隔几天才补录"）
+   * - snapshot：按现状记（2026-10-25 加）。一次性把已持有的仓位记进来：
+   *   份数 + 成本单价（两者任填两个，第三个自动算），只解决"我现在有多少、成本多少"，
+   *   **不推算买入日期**——那需要每笔的时间和净值，凭份额和均价反推是多解的。
+   *   代价也明说：这段持仓的历史曲线和 XIRR 从今天起算。
+   */
+  const [entryMode, setEntryMode] = useState<"shares" | "amount" | "snapshot">(
+    "shares"
+  );
+  const [fee, setFee] = useState("");
+  /** 申购日之后的第一个净值点；null = 净值还没公布 */
+  const [navHint, setNavHint] = useState<{ nav: number; date: string } | null>(
+    null
+  );
+  const [navLoading, setNavLoading] = useState(false);
+  /** 按现状记：三个数字任意填两个，第三个自动算 */
+  const [snapShares, setSnapShares] = useState("");
+  const [snapPrice, setSnapPrice] = useState("");
+  const [snapAmount, setSnapAmount] = useState("");
+
+  const isFund = assetType === "fund";
+  // 只有基金 + 非赎回才走「按金额记」：股票成交价当场就知道，不需要这套
+  const amountMode =
+    isFund && entryMode === "amount" && invType !== "sell";
+  // 按现状只对「申购」有意义（赎回/红利再投是流水，不是仓位快照）
+  const snapshotMode = entryMode === "snapshot" && invType === "buy";
+  const feeNum = Math.max(0, parseFloat(fee) || 0);
+  const amountNum = parseFloat(invAmount) || 0;
+  const computedShares =
+    navHint && amountNum - feeNum > 0
+      ? Math.round(((amountNum - feeNum) / navHint.nav) * 100) / 100
+      : 0;
+
+  // 按现状记的三向联动：改份额→金额跟均价走；改均价→金额跟份额走；
+  // 改金额→反过来补均价（有份额时）或补份额（只有均价时）。
+  function onSnapShares(v: string) {
+    setSnapShares(v);
+    const s = parseFloat(v);
+    const p = parseFloat(snapPrice);
+    if (Number.isFinite(s) && s > 0 && Number.isFinite(p) && p > 0) {
+      setSnapAmount((s * p).toFixed(2));
+    }
+  }
+  function onSnapPrice(v: string) {
+    setSnapPrice(v);
+    const p = parseFloat(v);
+    const s = parseFloat(snapShares);
+    const a = parseFloat(snapAmount);
+    if (Number.isFinite(p) && p > 0 && Number.isFinite(s) && s > 0) {
+      setSnapAmount((s * p).toFixed(2));
+    } else if (Number.isFinite(p) && p > 0 && Number.isFinite(a) && a > 0) {
+      setSnapShares((a / p).toFixed(2));
+    }
+  }
+  function onSnapAmount(v: string) {
+    setSnapAmount(v);
+    const a = parseFloat(v);
+    const s = parseFloat(snapShares);
+    const p = parseFloat(snapPrice);
+    if (Number.isFinite(a) && a > 0 && Number.isFinite(s) && s > 0) {
+      setSnapPrice((a / s).toFixed(4));
+    } else if (Number.isFinite(a) && a > 0 && Number.isFinite(p) && p > 0) {
+      setSnapShares((a / p).toFixed(2));
+    }
+  }
+
+  /**
+   * 库里这只标的的"现有状态"。记现状是**核对**，不是"再买一笔"——
+   * 用户填的是"我现在总共有多少"，所以要拿它跟已有记录求差，
+   * 只有差额才是一笔新的加仓（也只有差额该动现金）。
+   */
+  const [curHold, setCurHold] = useState<{
+    shares: number;
+    cost: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!snapshotMode) return;
+    const c = code.trim();
+    const local = assets.find((a) => a.code === c && a.type === assetType);
+    if (!local) {
+      setCurHold(null);
+      return;
+    }
+    let cancelled = false;
+    listInvestmentTxns(local.id)
+      .then((ts) => {
+        if (cancelled) return;
+        const h = computeHolding(local, ts);
+        setCurHold({ shares: h.shares, cost: h.cost });
+      })
+      .catch(() => {
+        if (!cancelled) setCurHold(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshotMode, code, assetType, assets]);
 
   useEffect(() => {
     listAssets().then(setAssets);
   }, []);
+
+  // 目标值（用户填的"现在"）与差额（真正要记的那一笔）
+  const snapS = parseFloat(snapShares) || 0;
+  const snapP = parseFloat(snapPrice) || 0;
+  const snapA = parseFloat(snapAmount) || 0;
+  const targetCost = snapA > 0 ? snapA : snapS * snapP;
+  const dShares = snapS - (curHold?.shares ?? 0);
+  const dCost = targetCost - (curHold?.cost ?? 0);
 
   useEffect(() => {
     if (accounts.length > 0 && invAccountId === "")
       setInvAccountId(accounts[0].id);
   }, [accounts, invAccountId]);
 
+  // 「记现状」只对申购有意义：赎回/红利再投是流水，不是仓位快照
+  useEffect(() => {
+    if (invType !== "buy" && entryMode === "snapshot") setEntryMode("shares");
+    // 「按金额」靠净值折算，只对基金成立；股票按份额记
+    if (!isFund && entryMode === "amount") setEntryMode("shares");
+  }, [invType, entryMode, isFund]);
+
   // 金额自动 = 单价 × 份额（红利再投始终按净值折算，其余可手改）
   useEffect(() => {
+    if (amountMode) return; // 按金额记时金额是主输入，别被反向覆盖
     if (amountTouched && invType !== "dividend") return;
     const p = parseFloat(price);
     const s = parseFloat(shares);
     if (Number.isFinite(p) && Number.isFinite(s) && p > 0 && s > 0) {
       setInvAmount((p * s).toFixed(2));
     }
-  }, [price, shares, amountTouched, invType]);
+  }, [price, shares, amountTouched, invType, amountMode]);
+
+  // 「按金额记」：查申购日之后的第一个净值（老标的走本地快照 + 自动同步，
+  // 新标的直接拉线上历史）。查不到 = 净值还没公布 → 允许先存成待确认。
+  useEffect(() => {
+    if (!amountMode) {
+      setNavHint(null);
+      return;
+    }
+    const c = code.trim();
+    if (!c || !invDate) {
+      setNavHint(null);
+      return;
+    }
+    let cancelled = false;
+    setNavLoading(true);
+    (async () => {
+      let hit: { nav: number; date: string } | null = null;
+      try {
+        const local = assets.find((a) => a.code === c && a.type === "fund");
+        if (local) {
+          hit = await navForPurchase(local, invDate);
+        } else {
+          const points = await fetchFundHistory(c);
+          const p = points.find(
+            (x) => x.date >= invDate && dayGap(x.date, invDate) <= 5
+          );
+          hit = p ? { nav: p.nav, date: p.date } : null;
+        }
+      } catch {
+        hit = null;
+      }
+      if (!cancelled) {
+        setNavHint(hit && hit.nav > 0 ? hit : null);
+        setNavLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [amountMode, code, invDate, assets]);
 
   // 净值预填：已有标的 + 日期 → 当日净值（用户没手改过价格时）
   useEffect(() => {
@@ -214,13 +388,118 @@ export default function EntryPage() {
   async function submitInvest() {
     const c = code.trim();
     const n = name.trim();
-    const p = parseFloat(price);
-    const s = parseFloat(shares);
+
+    // 按现状记：填的是"我现在总共有多少"，所以要和库里已有记录**求差**，
+    // 只有差额才是一笔新的加仓、也只有差额才该动现金。
+    if (snapshotMode) {
+      if (!c || !n) {
+        setInvStatus({ kind: "error", text: "请输入代码并确认标的名称" });
+        return;
+      }
+      if (!(snapS > 0) || !(snapP > 0) || !(targetCost > 0)) {
+        setInvStatus({
+          kind: "error",
+          text: "持有份额和成本单价都要大于 0（填两个，第三个会自动算）",
+        });
+        return;
+      }
+      if (invAccountId === "") {
+        setInvStatus({ kind: "error", text: "请选择这笔加仓从哪个账户出的钱" });
+        return;
+      }
+      setInvSaving(true);
+      try {
+        const localAsset = assets.find(
+          (a) => a.code === c && a.type === assetType
+        );
+        const assetId = await getOrCreateAsset(c, n, assetType);
+        const ts = await listInvestmentTxns(assetId);
+        const cur = localAsset
+          ? computeHolding(localAsset, ts)
+          : { shares: 0, cost: 0 };
+        const dS = snapS - cur.shares;
+        const dC = targetCost - cur.cost;
+        if (dS <= 0.005) {
+          setInvStatus({
+            kind: "error",
+            text:
+              cur.shares > 0
+                ? `你现在填的份额（${snapS}）不比库里记录的（${cur.shares.toFixed(
+                    2
+                  )}）多，这不像加仓。要减少份额请用「按份额」记一笔赎回，或先核对旧记录。`
+                : "份额要大于 0",
+          });
+          return;
+        }
+        if (dC <= 0) {
+          setInvStatus({
+            kind: "error",
+            text: `累计投入（${targetCost}）不比库里记录的（${cur.cost.toFixed(
+              2
+            )}）多，请检查份额和均价是不是填反了`,
+          });
+          return;
+        }
+        await addInvestmentTxn({
+          asset_id: assetId,
+          date: invDate,
+          type: "buy",
+          amount: Math.round(dC * 100) / 100,
+          shares: Math.round(dS * 100) / 100,
+          price: Math.round((dC / dS) * 10000) / 10000,
+          account_id: invAccountId as number, // 差额是真金白银出去的，要扣现金
+          pending: 0,
+        });
+        setAssets(await listAssets());
+        const acctName =
+          accounts.find((a) => a.id === invAccountId)?.name ?? "账户";
+        setInvStatus({
+          kind: "success",
+          text: `已补记差额：+${(Math.round(dS * 100) / 100).toLocaleString(
+            "zh-CN"
+          )} 份 / ¥${(Math.round(dC * 100) / 100).toLocaleString(
+            "zh-CN"
+          )}，已从「${acctName}」扣`,
+        });
+        setCurHold({ shares: snapS, cost: targetCost });
+        setSnapShares("");
+        setSnapPrice("");
+        setSnapAmount("");
+      } catch (e) {
+        setInvStatus({ kind: "error", text: `保存失败：${String(e)}` });
+      } finally {
+        setInvSaving(false);
+      }
+      return;
+    }
+
+    let p = parseFloat(price);
+    let s = parseFloat(shares);
+    let pending = 0;
     if (!c || !n) {
       setInvStatus({ kind: "error", text: "请输入代码并确认标的名称" });
       return;
     }
-    if (!Number.isFinite(p) || p <= 0 || !Number.isFinite(s) || s <= 0) {
+    if (amountMode) {
+      // 按金额记：份额由净值折算；净值还没公布就先存成待确认
+      if (!(amountNum > 0)) {
+        setInvStatus({ kind: "error", text: "请输入这笔花了多少钱" });
+        return;
+      }
+      if (navHint && computedShares > 0) {
+        p = navHint.nav;
+        s = computedShares;
+      } else {
+        p = 0;
+        s = 0;
+        pending = 1;
+      }
+    } else if (
+      !Number.isFinite(p) ||
+      p <= 0 ||
+      !Number.isFinite(s) ||
+      s <= 0
+    ) {
       setInvStatus({ kind: "error", text: "单价和份额都要大于 0" });
       return;
     }
@@ -229,7 +508,9 @@ export default function EntryPage() {
       return;
     }
     let amt = parseFloat(invAmount);
-    if (!Number.isFinite(amt) || amt <= 0 || invType === "dividend") amt = p * s;
+    if (amountMode) amt = amountNum;
+    else if (!Number.isFinite(amt) || amt <= 0 || invType === "dividend")
+      amt = p * s;
     setInvSaving(true);
     try {
       const assetId = await getOrCreateAsset(c, n, assetType);
@@ -241,12 +522,19 @@ export default function EntryPage() {
         shares: s,
         price: p,
         account_id: invType === "dividend" ? null : (invAccountId as number),
+        pending,
       });
       setAssets(await listAssets());
-      setInvStatus({ kind: "success", text: "已记下这笔投资" });
+      setInvStatus({
+        kind: "success",
+        text: pending
+          ? "已记下金额 —— 净值公布后会自动补上份额，不用回来填"
+          : "已记下这笔投资",
+      });
       setShares("");
       setInvAmount("");
       setAmountTouched(false);
+      setFee("");
       setPrice("");
       setPriceTouched(false);
     } catch (e) {
@@ -522,53 +810,220 @@ export default function EntryPage() {
                 onChange={(e) => setInvDate(e.target.value)}
               />
             </div>
-            <div className="field">
-              <span className="field-label">
-                {assetType === "fund" ? "净值" : "成交单价"}
-              </span>
-              <input
-                className="input"
-                type="text"
-                inputMode="decimal"
-                placeholder="0.000"
-                value={price}
-                onChange={(e) => {
-                  setPrice(e.target.value);
-                  setPriceTouched(true);
-                }}
-              />
+            {/* 记账方式：三种各管一个场景，不是互相替代的关系。
+                「按金额」要靠净值折算，所以只对基金可用。 */}
+            <div className="field span-2">
+              <span className="field-label">记什么</span>
+              <div className="segmented" style={{ width: "100%" }}>
+                <button
+                  type="button"
+                  style={{ flex: 1 }}
+                  className={entryMode === "shares" ? "active" : ""}
+                  onClick={() => setEntryMode("shares")}
+                >
+                  按份额
+                </button>
+                <button
+                  type="button"
+                  style={{ flex: 1 }}
+                  className={entryMode === "amount" ? "active" : ""}
+                  onClick={() => isFund && setEntryMode("amount")}
+                  disabled={!isFund}
+                  title={
+                    isFund
+                      ? "填花了多少钱，按申购日净值自动折算份额"
+                      : "股票成交价当场就知道，按份额记"
+                  }
+                >
+                  按金额
+                </button>
+                <button
+                  type="button"
+                  style={{ flex: 1 }}
+                  className={entryMode === "snapshot" ? "active" : ""}
+                  onClick={() => setEntryMode("snapshot")}
+                  disabled={invType !== "buy"}
+                  title="已有持仓：填当前份额和成本，不猜买入日期"
+                >
+                  记现状
+                </button>
+              </div>
             </div>
-            <div className="field">
-              <span className="field-label">
-                份额{assetType === "stock" ? "（股数）" : ""}
-              </span>
-              <input
-                className="input"
-                type="text"
-                inputMode="decimal"
-                placeholder="0.00"
-                value={shares}
-                onChange={(e) => setShares(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <span className="field-label">金额</span>
-              <input
-                className="input"
-                type="text"
-                inputMode="decimal"
-                placeholder="自动 = 单价 × 份额"
-                value={invAmount}
-                onChange={(e) => {
-                  setInvAmount(e.target.value);
-                  setAmountTouched(true);
-                }}
-                readOnly={invType === "dividend"}
-              />
-            </div>
+            {snapshotMode ? (
+              <>
+                <div className="field">
+                  <span className="field-label">
+                    {assetType === "stock" ? "现在持有多少股" : "现在持有多少份"}
+                  </span>
+                  <input
+                    className="input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={snapShares}
+                    onChange={(e) => onSnapShares(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <span className="field-label">成本单价（均价）</span>
+                  <input
+                    className="input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.0000"
+                    value={snapPrice}
+                    onChange={(e) => onSnapPrice(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <span className="field-label">累计投入</span>
+                  <input
+                    className="input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="自动 = 份额 × 均价"
+                    value={snapAmount}
+                    onChange={(e) => onSnapAmount(e.target.value)}
+                  />
+                </div>
+                <div className="form-summary">
+                  {!code.trim() ? (
+                    "先填代码。这里填的是「我现在总共有多少」，不是这一笔买了多少。"
+                  ) : !(snapS > 0) ? (
+                    "三个数填两个，第三个自动算。"
+                  ) : curHold === null ? (
+                    <>
+                      库里没有这只的记录 → 按建仓记{" "}
+                      <strong className="form-summary-strong">
+                        {fmtNum(snapS)} 份 / ¥{fmtNum(targetCost)}
+                      </strong>
+                      ，并从所选账户扣。
+                    </>
+                  ) : (
+                    <>
+                      库里现有 {fmtNum(curHold.shares)} 份 / ¥
+                      {fmtNum(curHold.cost)}
+                      {dShares > 0.005 && dCost > 0 ? (
+                        <>
+                          {" → 本次补差额 "}
+                          <strong className="form-summary-strong">
+                            +{fmtNum(dShares)} 份 / +¥{fmtNum(dCost)}
+                          </strong>
+                          ，从所选账户扣。
+                        </>
+                      ) : (
+                        <span style={{ color: "var(--danger)" }}>
+                          {" → 填的份额或成本不比库里多，这不像加仓。"}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+              </>
+            ) : amountMode ? (
+              <>
+                <div className="field">
+                  <span className="field-label">
+                    {invType === "dividend" ? "分红金额" : "花了多少钱"}
+                  </span>
+                  <input
+                    className="input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={invAmount}
+                    onChange={(e) => {
+                      setInvAmount(e.target.value);
+                      setAmountTouched(true);
+                    }}
+                  />
+                </div>
+                {invType === "buy" && (
+                  <div className="field">
+                    <span className="field-label">申购费（可留空）</span>
+                    <input
+                      className="input"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0，C 类份额一般是 0"
+                      value={fee}
+                      onChange={(e) => setFee(e.target.value)}
+                    />
+                  </div>
+                )}
+                <div className="form-summary">
+                  {navLoading ? (
+                    "正在查这一天的净值…"
+                  ) : navHint ? (
+                    <>
+                      按 <strong>{navHint.date}</strong> 净值{" "}
+                      <strong>{navHint.nav}</strong> 折算 ≈{" "}
+                      <strong className="form-summary-strong">
+                        {fmtNum(computedShares)} 份
+                      </strong>
+                      {feeNum > 0 && `（已扣 ${fmtNum(feeNum)} 元申购费）`}
+                    </>
+                  ) : (
+                    <>
+                      这之后的净值还没公布。照常保存：先记金额，
+                      <strong>净值出来后自动补份额</strong>。
+                    </>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="field">
+                  <span className="field-label">
+                    {assetType === "fund" ? "净值" : "成交单价"}
+                  </span>
+                  <input
+                    className="input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.000"
+                    value={price}
+                    onChange={(e) => {
+                      setPrice(e.target.value);
+                      setPriceTouched(true);
+                    }}
+                  />
+                </div>
+                <div className="field">
+                  <span className="field-label">
+                    份额{assetType === "stock" ? "（股数）" : ""}
+                  </span>
+                  <input
+                    className="input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={shares}
+                    onChange={(e) => setShares(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <span className="field-label">金额</span>
+                  <input
+                    className="input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="自动 = 单价 × 份额"
+                    value={invAmount}
+                    onChange={(e) => {
+                      setInvAmount(e.target.value);
+                      setAmountTouched(true);
+                    }}
+                    readOnly={invType === "dividend"}
+                  />
+                </div>
+              </>
+            )}
             {invType !== "dividend" ? (
               <div className="field">
-                <span className="field-label">资金账户</span>
+                <span className="field-label">
+                  {snapshotMode ? "差额从哪个账户出" : "资金账户"}
+                </span>
                 <select
                   className="select"
                   value={invAccountId}

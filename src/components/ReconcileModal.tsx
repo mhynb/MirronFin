@@ -24,10 +24,13 @@ export default function ReconcileModal({
   onClose,
   onSaved,
 }: Props) {
-  // 预填当前派生余额，用户改成实际数字
+  // 预填当前派生余额，用户改成实际数字。
+  // 【必须 toFixed(2)】金额存的是 REAL，派生余额会带二进制浮点尾巴
+  // （实测出现 6.449999999999999）。直接 String() 会把这串尾巴塞进输入框，
+  // 用户看到的就是「好多 9」——显示层 fmtMoney 会四舍五入，但输入框不会。
   const [actuals, setActuals] = useState<Record<number, string>>(() => {
     const d: Record<number, string> = {};
-    for (const a of accounts) d[a.id] = String(a.balance);
+    for (const a of accounts) d[a.id] = a.balance.toFixed(2);
     return d;
   });
   const [saving, setSaving] = useState(false);
@@ -75,7 +78,10 @@ export default function ReconcileModal({
     setSaving(true);
     try {
       for (const d of changed) {
-        const newOpening = d.account.opening_balance + d.delta;
+        // 再兜一层 round：delta 由「用户输入值 − 派生余额」算出，
+        // 两侧都是 2 位小数时结果仍可能是 0.010000000000000009 这种，
+        // 不清掉就会把脏值写进 opening_balance。
+        const newOpening = Math.round((d.account.opening_balance + d.delta) * 100) / 100;
         await setOpeningBalance(d.account.id, newOpening);
       }
       onSaved();

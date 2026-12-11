@@ -13,10 +13,15 @@
       "allow": [
         { "url": "https://fundgz.1234567.com.cn/*" },
         { "url": "https://fund.eastmoney.com/*" },
+        { "url": "https://fundf10.eastmoney.com/*" },
         { "url": "https://api.fund.eastmoney.com/*" },
         { "url": "http://api.fund.eastmoney.com/*" },
         { "url": "https://qt.gtimg.cn/*" },
-        { "url": "https://web.ifzq.gtimg.cn/*" }
+        { "url": "https://web.ifzq.gtimg.cn/*" },
+        { "url": "https://api.deepseek.com/*" },
+        { "url": "https://api.bochaai.com/*" },
+        { "url": "https://api.tavily.com/*" },
+        { "url": "https://api.search.brave.com/*" }
       ]
     }
   ]

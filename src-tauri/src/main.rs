@@ -37,20 +37,81 @@ fn export_backup(dest_path: String) -> Result<String, String> {
     Ok(dest_path)
 }
 
+/// 自动快照的目标信息（app 启动时前端调用）。
+/// 每天最多一份：文件名带日期，已存在则前端跳过（VACUUM INTO 也要求目标不存在，
+/// 这里的 exists 检查能把"今天已快照"和"快照失败"区分开）。
+#[tauri::command]
+fn snapshot_target(date: String) -> Result<JsonValue, String> {
+    if date.is_empty() || !date.chars().all(|c| c.is_ascii_digit() || c == '-') {
+        return Err("非法日期".to_string());
+    }
+    let home = dirs::home_dir().ok_or_else(|| "无法定位用户目录".to_string())?;
+    let dir = home.join("MirrorFin").join("backups");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建快照目录失败: {e}"))?;
+    let dest = dir.join(format!("mirrorfin-{date}.db"));
+    Ok(serde_json::json!({
+        "dir": dir.to_string_lossy(),
+        "dest": dest.to_string_lossy(),
+        "exists": dest.exists(),
+    }))
+}
+
+/// 快照滚动清理：按文件名倒序保留最近 keep 份，返回被删的文件名数组。
+/// 只处理 backups 目录下 mirrorfin-*.db —— 这个目录归软件管，可以放心删。
+#[tauri::command]
+fn prune_snapshots(keep: i64) -> Result<JsonValue, String> {
+    let home = dirs::home_dir().ok_or_else(|| "无法定位用户目录".to_string())?;
+    let dir = home.join("MirrorFin").join("backups");
+    if !dir.exists() {
+        return Ok(serde_json::json!([]));
+    }
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .map_err(|e| format!("读取快照目录失败: {e}"))?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with("mirrorfin-") && n.ends_with(".db")
+        })
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    // 日期命名，字典序即时间序
+    names.sort();
+    names.reverse();
+    let keep = keep.max(1) as usize;
+    let removed: Vec<String> = names
+        .into_iter()
+        .skip(keep)
+        .filter_map(|n| fs::remove_file(dir.join(&n)).ok().map(|_| n))
+        .collect();
+    Ok(serde_json::json!(removed))
+}
+
 /// AI 配置文件的本地路径：%USERPROFILE%/MirrorFin/ai_config.json
 fn ai_config_path() -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or_else(|| "无法定位用户目录".to_string())?;
     Ok(home.join("MirrorFin").join("ai_config.json"))
 }
 
-/// 保存 AI 配置（Base URL / API Key / Model）。Key 仅在此写入，分析时由本进程自读。
+/// 保存 AI 配置（Base URL / API Key / Model + 可选的联网搜索配置）。
+/// Key 仅在此写入，分析时由本进程自读。
+///
+/// 联网搜索两个字段用 Option：老版本前端（只传前三个）不会因缺字段而报错
+/// ——Tauri 会把缺失的 Option 参数解析为 None，随后存成空串。
 #[tauri::command]
-fn save_ai_config(base_url: String, api_key: String, model: String) -> Result<(), String> {
+fn save_ai_config(
+    base_url: String,
+    api_key: String,
+    model: String,
+    web_search_provider: Option<String>,
+    web_search_api_key: Option<String>,
+) -> Result<(), String> {
     let path = ai_config_path()?;
     let data = serde_json::json!({
         "base_url": base_url,
         "api_key": api_key,
         "model": model,
+        "web_search_provider": web_search_provider.unwrap_or_default(),
+        "web_search_api_key": web_search_api_key.unwrap_or_default(),
     });
     let s = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     fs::write(&path, s).map_err(|e| format!("写入 AI 配置失败: {e}"))?;
@@ -78,7 +139,9 @@ fn load_ai_config() -> Result<JsonValue, String> {
         return Ok(serde_json::json!({
             "base_url": "https://api.deepseek.com/v1",
             "api_key": "",
-            "model": "deepseek-chat"
+            "model": "deepseek-chat",
+            "web_search_provider": "",
+            "web_search_api_key": ""
         }));
     }
     let s = fs::read_to_string(&path).map_err(|e| e.to_string())?;
@@ -243,6 +306,35 @@ fn load_ai_report() -> Result<JsonValue, String> {
     Ok(v)
 }
 
+/// 长期档案的本地路径：%USERPROFILE%/MirrorFin/ai_profile.json
+fn ai_profile_path() -> Result<PathBuf, String> {
+    let home = dirs::home_dir().ok_or_else(|| "无法定位用户目录".to_string())?;
+    Ok(home.join("MirrorFin").join("ai_profile.json"))
+}
+
+/// 保存「AI 记得的事」（用户长期事实/口径）。
+/// 和 ai_history.json 的区别：history 是自动沉淀的复盘结论，profile 是**用户亲口说的
+/// 稳定设定**（例如"人情支出是转给父母补贴家用"），跨报告、跨对话都要生效。
+#[tauri::command]
+fn save_ai_profile(payload: JsonValue) -> Result<(), String> {
+    let path = ai_profile_path()?;
+    let s = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    fs::write(&path, s).map_err(|e| format!("写入长期档案失败: {e}"))?;
+    Ok(())
+}
+
+/// 读取长期档案；文件不存在或损坏返回空数组。
+#[tauri::command]
+fn load_ai_profile() -> Result<JsonValue, String> {
+    let path = ai_profile_path()?;
+    if !path.exists() {
+        return Ok(serde_json::json!([]));
+    }
+    let s = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let v: JsonValue = serde_json::from_str(&s).unwrap_or(serde_json::json!([]));
+    Ok(v)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_sql::Builder::default().build())
@@ -251,6 +343,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             ensure_db_dir,
             export_backup,
+            snapshot_target,
+            prune_snapshots,
             save_ai_config,
             ai_configured,
             load_ai_config,
@@ -258,7 +352,9 @@ fn main() {
             save_ai_report,
             load_ai_report,
             save_ai_history,
-            load_ai_history
+            load_ai_history,
+            save_ai_profile,
+            load_ai_profile
         ])
         .run(tauri::generate_context!())
         .expect("error while running MirrorFin");

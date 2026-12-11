@@ -115,6 +115,17 @@ async function migrate(db: Database): Promise<void> {
     );
   }
 
+  // 轻量迁移：investment_transactions 补 pending 列（2026-10-19「按金额记」）。
+  // pending=1 表示"只记了花了多少钱，份额等净值公布后再补"。
+  const invCols = await db.select<{ name: string }[]>(
+    "PRAGMA table_info(investment_transactions)"
+  );
+  if (!invCols.some((c) => c.name === "pending")) {
+    await db.execute(
+      "ALTER TABLE investment_transactions ADD COLUMN pending INTEGER NOT NULL DEFAULT 0"
+    );
+  }
+
   // 一次性迁移：旧默认账户（现金/银行卡）升级为微信/支付宝/银行卡。
   // 仅在库仍是出厂状态（无任何流水）时执行，已产生的数据绝不动。
   const accs = await db.select<{ id: number; name: string }[]>(
@@ -239,9 +250,13 @@ async function seed(db: Database): Promise<void> {
  */
 export async function listAccounts(): Promise<Account[]> {
   const db = await getDb();
+  // 【ROUND 到分是必须的，不是可选的美化】金额存的是 REAL（IEEE 754 双精度），
+  // 多笔流水累加会产生二进制无法精确表示的小数尾巴——实测出现过
+  // 6.449999999999999、0.23000000000007503 这样的派生余额，用户直接能看到。
+  // 写入侧已经 round2，但读取侧的求和必须再 round 一次，否则误差照样冒出来。
   return db.select<Account[]>(
     `SELECT a.id, a.name, a.type, a.opening_balance,
-            a.opening_balance + COALESCE(s1.v, 0) + COALESCE(s2.v, 0) + COALESCE(s3.v, 0) AS balance
+            ROUND(a.opening_balance + COALESCE(s1.v, 0) + COALESCE(s2.v, 0) + COALESCE(s3.v, 0), 2) AS balance
      FROM accounts a
      LEFT JOIN (
        SELECT account_id,
@@ -249,7 +264,7 @@ export async function listAccounts(): Promise<Account[]> {
        FROM transactions GROUP BY account_id
      ) s1 ON s1.account_id = a.id
      LEFT JOIN (
-       SELECT to_account_id, SUM(amount) AS v
+       SELECT to_account_id, ROUND(SUM(amount), 2) AS v
        FROM transactions WHERE type = 'transfer' GROUP BY to_account_id
      ) s2 ON s2.to_account_id = a.id
      LEFT JOIN (
@@ -277,7 +292,7 @@ export async function setOpeningBalance(
 export async function totalOpeningBalance(): Promise<number> {
   const db = await getDb();
   const rows = await db.select<{ v: number | null }[]>(
-    "SELECT SUM(opening_balance) AS v FROM accounts"
+    "SELECT ROUND(SUM(opening_balance), 2) AS v FROM accounts"
   );
   return rows[0].v ?? 0;
 }
@@ -414,8 +429,8 @@ export async function monthSummary(month: string): Promise<MonthSummary> {
   const db = await getDb();
   const rows = await db.select<MonthSummary[]>(
     `SELECT
-       COALESCE(SUM(CASE WHEN type = 'income' THEN amount END), 0) AS income,
-       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount END), 0) AS expense
+       COALESCE(ROUND(SUM(CASE WHEN type = 'income' THEN amount END), 2), 0) AS income,
+       COALESCE(ROUND(SUM(CASE WHEN type = 'expense' THEN amount END), 2), 0) AS expense
      FROM transactions
      WHERE substr(date, 1, 7) = $1`,
     [month]
@@ -423,24 +438,23 @@ export async function monthSummary(month: string): Promise<MonthSummary> {
   return rows[0];
 }
 
-/** 近 N 个月按月收支汇总（只返回有流水的月份）。用于退休页算月均支出/储蓄。 */
+/** 最近 N 个有任意流水的完整月份（排除当前月，转账-only 也计入）。 */
 export async function recentMonthSums(
   months: number
 ): Promise<{ month: string; income: number; expense: number }[]> {
   const db = await getDb();
-  const d = new Date();
-  d.setMonth(d.getMonth() - (months - 1));
-  const from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-  return db.select(
+  const rows = await db.select<{ month: string; income: number; expense: number }[]>(
     `SELECT substr(date, 1, 7) AS month,
-       COALESCE(SUM(CASE WHEN type = 'income' THEN amount END), 0) AS income,
-       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount END), 0) AS expense
+       COALESCE(ROUND(SUM(CASE WHEN type = 'income' THEN amount END), 2), 0) AS income,
+       COALESCE(ROUND(SUM(CASE WHEN type = 'expense' THEN amount END), 2), 0) AS expense
      FROM transactions
-     WHERE substr(date, 1, 7) >= $1
+     WHERE substr(date, 1, 7) < substr(date('now', 'localtime'), 1, 7)
      GROUP BY substr(date, 1, 7)
-     ORDER BY month`,
-    [from]
+     ORDER BY month DESC
+     LIMIT $1`,
+    [months]
   );
+  return rows.reverse();
 }
 
 /**
@@ -454,7 +468,7 @@ export async function categoryBreakdown(
   const db = await getDb();
   const rows = await db.select<CategoryValue[]>(
     `SELECT t.category_id AS id, COALESCE(c.name, '未分类') AS name,
-            SUM(t.amount) AS value, COUNT(*) AS count
+            ROUND(SUM(t.amount), 2) AS value, COUNT(*) AS count
      FROM transactions t
      LEFT JOIN categories c ON c.id = t.category_id
      WHERE t.type = 'expense' AND substr(t.date, 1, 7) = $1
@@ -464,12 +478,12 @@ export async function categoryBreakdown(
   );
   if (scope === "all") {
     const inv = await db.select<{ v: number | null; c: number }[]>(
-      `SELECT SUM(amount) AS v, COUNT(*) AS c FROM investment_transactions
+      `SELECT ROUND(SUM(amount), 2) AS v, COUNT(*) AS c FROM investment_transactions
        WHERE type = 'buy' AND substr(date, 1, 7) = $1`,
       [month]
     );
     const tr = await db.select<{ v: number | null; c: number }[]>(
-      `SELECT SUM(amount) AS v, COUNT(*) AS c FROM transactions
+      `SELECT ROUND(SUM(amount), 2) AS v, COUNT(*) AS c FROM transactions
        WHERE type = 'transfer' AND substr(date, 1, 7) = $1`,
       [month]
     );
@@ -491,8 +505,8 @@ export async function monthlySeries(n: number): Promise<MonthPoint[]> {
   const db = await getDb();
   const rows = await db.select<MonthPoint[]>(
     `SELECT substr(date, 1, 7) AS month,
-            COALESCE(SUM(CASE WHEN type = 'income' THEN amount END), 0) AS income,
-            COALESCE(SUM(CASE WHEN type = 'expense' THEN amount END), 0) AS expense
+            COALESCE(ROUND(SUM(CASE WHEN type = 'income' THEN amount END), 2), 0) AS income,
+            COALESCE(ROUND(SUM(CASE WHEN type = 'expense' THEN amount END), 2), 0) AS expense
      FROM transactions
      GROUP BY month
      ORDER BY month DESC
@@ -511,7 +525,7 @@ export async function expensePace(month: string): Promise<ExpensePace> {
   const rows = await db.select<
     { total: number | null; active_days: number }[]
   >(
-    `SELECT COALESCE(SUM(amount), 0) AS total,
+    `SELECT COALESCE(ROUND(SUM(amount), 2), 0) AS total,
             COUNT(DISTINCT date) AS active_days
      FROM transactions
      WHERE type = 'expense' AND substr(date, 1, 7) = $1`,
@@ -519,7 +533,7 @@ export async function expensePace(month: string): Promise<ExpensePace> {
   );
   const peak = await db.select<{ d: number | null }[]>(
     `SELECT MAX(s) AS d FROM (
-       SELECT SUM(amount) AS s FROM transactions
+       SELECT ROUND(SUM(amount), 2) AS s FROM transactions
        WHERE type = 'expense' AND substr(date, 1, 7) = $1
        GROUP BY date
      )`,
@@ -632,13 +646,15 @@ export interface NewInvestTxn {
   shares: number;
   price: number;
   account_id: number | null;
+  /** 1 = 只记了金额、份额待确认（净值还没公布）。默认 0 */
+  pending?: number;
 }
 
 export async function addInvestmentTxn(t: NewInvestTxn): Promise<void> {
   const db = await getDb();
   await db.execute(
-    `INSERT INTO investment_transactions(asset_id, date, type, amount, shares, price, account_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    `INSERT INTO investment_transactions(asset_id, date, type, amount, shares, price, account_id, pending)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [
       t.asset_id,
       t.date,
@@ -647,7 +663,32 @@ export async function addInvestmentTxn(t: NewInvestTxn): Promise<void> {
       t.shares,
       t.price,
       t.account_id,
+      t.pending ?? 0,
     ]
+  );
+}
+
+/**
+ * 待确认的申购补上份额/净值（净值公布后调用）。
+ * amount 保持不变 —— 那是用户实际花出去的钱，不能动。
+ */
+export async function fillInvestmentTxn(
+  id: number,
+  shares: number,
+  price: number
+): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    "UPDATE investment_transactions SET shares = $1, price = $2, pending = 0 WHERE id = $3",
+    [shares, price, id]
+  );
+}
+
+/** 已提交但份额还没确认的申购（pending=1） */
+export async function listPendingBuys(): Promise<InvestmentTxn[]> {
+  const db = await getDb();
+  return db.select<InvestmentTxn[]>(
+    "SELECT * FROM investment_transactions WHERE pending = 1 ORDER BY date DESC"
   );
 }
 
@@ -679,18 +720,59 @@ export async function listInvestmentTxns(
 
 // ---------- 行情快照 ----------
 
+/**
+ * 批量 UPSERT 时间序列（净值 / 基准）。
+ *
+ * 原来是逐条 db.execute：每只基金 400 条 × 24 只 × 6 并发 ≈ 9600 次 IPC 写库，
+ * SQLite 同时只允许一个写者，并发下会撞 database is locked / 排队超时，
+ * 而同步任务的 catch 又把异常吞了，UI 只显示「X 只失败」查不出原因。
+ * 现在每 100 行拼成一条多 VALUES 语句（300 个参数，远低于 SQLite 的 999 上限），
+ * 24 只合计约 96 次写入，且不需要 JSON1 扩展。
+ *
+ * 注意：同一批次里若出现重复 (key, date)，ON CONFLICT DO UPDATE 会报
+ * "cannot affect row a second time"，所以先按日期去重（保留最后一个值）。
+ */
+const UPSERT_BATCH_SIZE = 100;
+
+async function batchUpsertSeries(
+  db: Database,
+  table: "nav_snapshots" | "benchmarks",
+  keyCol: "asset_id" | "code",
+  valCol: "nav" | "close",
+  key: number | string,
+  rows: NavPoint[]
+): Promise<void> {
+  const byDate = new Map<string, number>();
+  for (const r of rows) byDate.set(r.date, r.nav);
+  const deduped: NavPoint[] = [...byDate].map(([date, nav]) => ({ date, nav }));
+
+  for (let i = 0; i < deduped.length; i += UPSERT_BATCH_SIZE) {
+    const batch = deduped.slice(i, i + UPSERT_BATCH_SIZE);
+    const placeholders = batch
+      .map((_, j) => `($${j * 3 + 1}, $${j * 3 + 2}, $${j * 3 + 3})`)
+      .join(", ");
+    const params: (number | string)[] = [];
+    for (const r of batch) params.push(key, r.date, r.nav);
+    await db.execute(
+      `INSERT INTO ${table}(${keyCol}, date, ${valCol}) VALUES ${placeholders}
+       ON CONFLICT(${keyCol}, date) DO UPDATE SET ${valCol} = excluded.${valCol}`,
+      params
+    );
+  }
+}
+
 export async function upsertNavSnapshots(
   assetId: number,
   rows: NavPoint[]
 ): Promise<void> {
-  const db = await getDb();
-  for (const r of rows) {
-    await db.execute(
-      `INSERT INTO nav_snapshots(asset_id, date, nav) VALUES ($1, $2, $3)
-       ON CONFLICT(asset_id, date) DO UPDATE SET nav = excluded.nav`,
-      [assetId, r.date, r.nav]
-    );
-  }
+  await batchUpsertSeries(
+    await getDb(),
+    "nav_snapshots",
+    "asset_id",
+    "nav",
+    assetId,
+    rows
+  );
 }
 
 export async function listNavSnapshots(
@@ -718,14 +800,14 @@ export async function upsertBenchmark(
   code: string,
   rows: ClosePoint[]
 ): Promise<void> {
-  const db = await getDb();
-  for (const r of rows) {
-    await db.execute(
-      `INSERT INTO benchmarks(code, date, close) VALUES ($1, $2, $3)
-       ON CONFLICT(code, date) DO UPDATE SET close = excluded.close`,
-      [code, r.date, r.close]
-    );
-  }
+  await batchUpsertSeries(
+    await getDb(),
+    "benchmarks",
+    "code",
+    "close",
+    code,
+    rows.map((r) => ({ date: r.date, nav: r.close }))
+  );
 }
 
 export async function listBenchmark(code: string): Promise<ClosePoint[]> {

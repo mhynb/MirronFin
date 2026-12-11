@@ -42,6 +42,9 @@ export function computeHolding(
   let cost = 0;
   let realized = 0;
   for (const t of sorted) {
+    // 待确认的申购：钱已花出去，但份额还没公布。跳过，否则会算成
+    // "成本 +2000、份额 0" 的假亏损（现金侧仍会扣，见 cashSeries）。
+    if (t.pending) continue;
     if (t.type === "buy") {
       cost += t.amount;
       shares += t.shares;
@@ -72,6 +75,7 @@ export function monthRealized(trades: InvestmentTxn[], month: string): number {
     let shares = 0;
     let cost = 0;
     for (const t of sorted) {
+      if (t.pending) continue; // 待确认申购不参与已实现盈亏
       if (t.type === "buy") {
         cost += t.amount;
         shares += t.shares;
@@ -267,14 +271,18 @@ export function maxDrawdown(series: ValuePoint[]): Drawdown | null {
   return best;
 }
 
-/** 按当日资金流调整的累计收益曲线（vs 沪深300 用） */
-export function flowAdjustedCumReturn(
+/**
+ * 把交易现金流归集到其后的第一个序列日期（与 buildAssetValueSeries 的生效规则一致）。
+ * 二分查找要求 series 按日期升序 —— mergeSeries 的输出天然满足。
+ */
+function flowAtDates(
   series: ValuePoint[],
-  trades: InvestmentTxn[]
-): ValuePoint[] {
-  // 交易归集到其后的第一个序列日期（与市值序列的生效规则一致）
-  const flowAt = new Array(series.length).fill(0);
+  trades: InvestmentTxn[],
+  skipPending = false
+): number[] {
+  const flowAt = new Array<number>(series.length).fill(0);
   for (const t of trades) {
+    if (skipPending && t.pending) continue;
     const f =
       t.type === "buy" ? t.amount : t.type === "sell" ? -t.amount : 0;
     if (f === 0) continue;
@@ -292,6 +300,15 @@ export function flowAdjustedCumReturn(
     }
     if (pos >= 0) flowAt[pos] += f;
   }
+  return flowAt;
+}
+
+/** 按当日资金流调整的累计收益曲线（vs 沪深300 用） */
+export function flowAdjustedCumReturn(
+  series: ValuePoint[],
+  trades: InvestmentTxn[]
+): ValuePoint[] {
+  const flowAt = flowAtDates(series, trades);
   const out: ValuePoint[] = [];
   let cum = 1;
   for (let i = 0; i < series.length; i++) {
@@ -305,6 +322,200 @@ export function flowAdjustedCumReturn(
     out.push({ date: series[i].date, value: cum - 1 });
   }
   return out;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * 组合每日盈亏金额（未卖出的浮动盈亏 + 当日落账部分）。
+ * 口径：当日市值 − 当日净投入 − 前一日市值，只把市场变动算成「赚/亏」。
+ * pending 申购份额未确认、市值不变，必须跳过其现金流，否则会造出等额假亏损。
+ * 未公布净值的标的当日市值由 mergeSeries 按前值顺延，自然贡献 0，
+ * 等它公布那天一次性落账 —— 与基金公司「按净值公布日归集」一致。
+ */
+export function dailyPnlSeries(
+  series: ValuePoint[],
+  trades: InvestmentTxn[]
+): ValuePoint[] {
+  const flowAt = flowAtDates(series, trades, true);
+  const out: ValuePoint[] = [];
+  for (let i = 0; i < series.length; i++) {
+    const prev = i > 0 ? series[i - 1].value : 0;
+    if (i === 0 || prev <= 0) {
+      out.push({ date: series[i].date, value: 0 });
+      continue;
+    }
+    out.push({
+      date: series[i].date,
+      value: round2(series[i].value - flowAt[i] - prev),
+    });
+  }
+  return out;
+}
+
+export type PnlGranularity = "day" | "week" | "month" | "year";
+
+export interface PnlBucket {
+  key: string;
+  from: string; // 周期内首个净值日
+  to: string; // 周期内最后一个净值日
+  value: number; // 盈亏金额
+  flow: number; // 净投入（buy − sell），按交易日归集
+}
+
+/** 自然周以周一为起点，key 取周一日期 */
+function pnlKey(date: string, g: PnlGranularity): string {
+  if (g === "day") return date;
+  if (g === "month") return date.slice(0, 7);
+  if (g === "year") return date.slice(0, 4);
+  const wday = new Date(dateMs(date)).getUTCDay();
+  const monday = dateMs(date) - ((wday + 6) % 7) * 86400000;
+  return new Date(monday).toISOString().slice(0, 10);
+}
+
+/** 按日 / 周 / 月 / 年聚合盈亏。空周期不生成 bucket，避免休市日冒出 ¥0.00 */
+export function aggregatePnl(
+  daily: ValuePoint[],
+  trades: InvestmentTxn[],
+  g: PnlGranularity
+): PnlBucket[] {
+  const buckets = new Map<string, PnlBucket>();
+  for (const p of daily) {
+    const key = pnlKey(p.date, g);
+    let b = buckets.get(key);
+    if (!b) {
+      b = { key, from: p.date, to: p.date, value: 0, flow: 0 };
+      buckets.set(key, b);
+    }
+    if (p.date < b.from) b.from = p.date;
+    if (p.date > b.to) b.to = p.date;
+    b.value += p.value;
+  }
+  for (const t of trades) {
+    const f = t.type === "buy" ? t.amount : t.type === "sell" ? -t.amount : 0;
+    if (f === 0) continue;
+    const b = buckets.get(pnlKey(t.date, g));
+    if (b) b.flow += f;
+  }
+  return [...buckets.values()]
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((b) => ({ ...b, value: round2(b.value), flow: round2(b.flow) }));
+}
+
+/** 每个净值日的估值覆盖度：当天有净值的标的市值 / 组合应有市值 */
+export interface NavCoverage {
+  date: string;
+  covered: number;
+  total: number;
+  ratio: number;
+}
+
+/**
+ * 「只数」会骗人：纳指 QDII 每日限购、单只金额很小，
+ * 16 只没更新可能只占 18% 的钱。判定结算一律按市值占比。
+ * navs 内部排序，避免调用方传倒序时整段被跳过（allocationTrend 的老坑）。
+ */
+export function navCoverageByDate(
+  assets: Asset[],
+  trades: InvestmentTxn[],
+  navsByAsset: Map<number, NavPoint[]>,
+  dates: string[]
+): NavCoverage[] {
+  const sortedNavs = new Map<number, NavPoint[]>();
+  for (const [id, list] of navsByAsset) {
+    sortedNavs.set(
+      id,
+      [...list].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+    );
+  }
+  return dates.map((date) => {
+    let covered = 0;
+    let total = 0;
+    for (const a of assets) {
+      let shares = 0;
+      for (const t of trades) {
+        if (t.asset_id === a.id && t.date <= date)
+          shares += t.type === "sell" ? -t.shares : t.shares;
+      }
+      let lastNav = 0;
+      let hasNav = false;
+      for (const n of sortedNavs.get(a.id) ?? []) {
+        if (n.date > date) break;
+        lastNav = n.nav;
+        if (n.date === date) hasNav = true;
+      }
+      const v = Math.max(0, shares) * lastNav;
+      total += v;
+      if (hasNav) covered += v;
+    }
+    return { date, covered, total, ratio: total > 0 ? covered / total : 0 };
+  });
+}
+
+/** 从最近往前找第一个「已结算」的净值日（默认覆盖 ≥99% 持仓市值） */
+export function latestSettledDate(
+  coverage: NavCoverage[],
+  threshold = 0.99
+): string | null {
+  for (let i = coverage.length - 1; i >= 0; i--) {
+    if (coverage[i].total > 0 && coverage[i].ratio >= threshold)
+      return coverage[i].date;
+  }
+  return null;
+}
+
+/**
+ * 合并两个净值源：补充源覆盖同日旧值，按日期去重并升序。
+ * 写库前必须去重，否则批量 upsert 会撞
+ * 「ON CONFLICT DO UPDATE cannot affect row a second time」。
+ */
+/**
+ * 基金主页 HTML 里的「单位净值 (12-07)：1.3320」。
+ * 这个页面不需要 Referer，作为 lsjz 的兜底；主页只给月日，跨年时按当前年推。
+ */
+export function parseLatestNavFromHtml(
+  html: string,
+  today: Date = new Date()
+): NavPoint | null {
+  const m = html.match(
+    /单位净值[\s\S]{0,160}?\(\s*(\d{1,2})-(\d{1,2})\s*\)[\s\S]{0,80}?(\d+\.\d+)/
+  );
+  if (!m) return null;
+  const month = Number(m[1]);
+  const day = Number(m[2]);
+  const nav = Number(m[3]);
+  if (!Number.isFinite(nav) || month < 1 || month > 12) return null;
+  const year =
+    month > today.getMonth() + 1 ? today.getFullYear() - 1 : today.getFullYear();
+  return {
+    date: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`,
+    nav,
+  };
+}
+
+export function mergeNavPoints(base: NavPoint[], extra: NavPoint[]): NavPoint[] {
+  const byDate = new Map<string, NavPoint>();
+  for (const p of base)
+    if (p.date && Number.isFinite(p.nav)) byDate.set(p.date, p);
+  for (const p of extra)
+    if (p.date && Number.isFinite(p.nav)) byDate.set(p.date, p);
+  return [...byDate.values()]
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+    .slice(-400);
+}
+
+/**
+ * 这个净值日是否「全部结算完成」：每只标的最新净值日都 ≥ 预期净值日。
+ * 只有为真才允许写 nav_sync_last_expected，否则半齐状态会被 R3 锁死一整天。
+ */
+export function allNavsSettled(
+  lastDates: (string | null)[],
+  expected: string
+): boolean {
+  return (
+    lastDates.length > 0 &&
+    lastDates.every((d) => d !== null && d >= expected)
+  );
 }
 
 export function benchmarkCumReturn(bench: ClosePoint[]): ValuePoint[] {
@@ -335,6 +546,7 @@ export interface AllocPoint {
   fund: number;
   stock: number;
   housing: number; // 公积金（housing_fund 类型账户余额，单列不并入现金）
+  pending: number; // 钱已扣、份额未确认的在途申购，按成本计入净资产
 }
 
 function sharesHeldOn(trades: InvestmentTxn[], date: string): number {
@@ -364,6 +576,18 @@ export function allocationTrend(
   navsByAsset: Map<number, NavPoint[]>,
   accounts: Account[]
 ): AllocPoint[] {
+  // 下面三个循环都用 `if (date > asOf) break` 提前退出，输入必须按日期升序。
+  // 调用方（Dashboard / Review）直接传 listTransactions({}) 的结果，那是 DESC；
+  // 不排序会让最新一条流水立刻 break，历史月末只剩期初余额，环比虚高。
+  const byDate = (a: { date: string }, b: { date: string }) =>
+    a.date.localeCompare(b.date);
+  const txnsAsc = [...txns].sort(byDate);
+  const tradesAsc = [...trades].sort(byDate);
+  const navsAsc = new Map<number, NavPoint[]>();
+  for (const [id, list] of navsByAsset) {
+    navsAsc.set(id, [...list].sort(byDate));
+  }
+
   const assetById = new Map(assets.map((a) => [a.id, a]));
   // 按账户类型分组：housing_fund 单算，其余并入活钱 cash
   const housingIds = new Set(
@@ -380,7 +604,7 @@ export function allocationTrend(
   return monthEnds.map((date) => {
     let cash = cashOpening;
     let housing = housingOpening;
-    for (const t of txns) {
+    for (const t of txnsAsc) {
       if (t.date > date) break;
       if (t.type === "income") {
         if (isHousing(t.account_id)) housing += t.amount;
@@ -402,7 +626,7 @@ export function allocationTrend(
         // 同类转账总量不变
       }
     }
-    for (const t of trades) {
+    for (const t of tradesAsc) {
       if (t.date > date) break;
       // account_id 为空 = 期初建仓，不动现金
       if (t.account_id == null) continue;
@@ -416,15 +640,19 @@ export function allocationTrend(
     }
     let fund = 0;
     let stock = 0;
-    for (const [assetId, navs] of navsByAsset) {
+    for (const [assetId, navs] of navsAsc) {
       const asset = assetById.get(assetId);
       if (!asset) continue;
-      const assetTrades = trades.filter((t) => t.asset_id === assetId);
+      const assetTrades = tradesAsc.filter((t) => t.asset_id === assetId);
       const mv = sharesHeldOn(assetTrades, date) * navAtOrBefore(navs, date);
       if (asset.type === "fund") fund += mv;
       else stock += mv;
     }
-    return { date, cash, fund, stock, housing };
+    const pending = tradesAsc.reduce(
+      (sum, t) => sum + (t.pending && t.date <= date ? t.amount : 0),
+      0
+    );
+    return { date, cash, fund, stock, housing, pending };
   });
 }
 

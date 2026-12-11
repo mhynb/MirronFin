@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { computeHolding, portfolioFlows, xirr } from "../lib/analytics";
+import {
+  accountTotals,
+  buildPortfolioValuation,
+} from "../lib/financeSemantics";
 import {
   latestNav,
   listAccounts,
@@ -72,29 +75,22 @@ export default function RetirementPage() {
     })();
   }, []);
 
-  // 投资市值：fund / stock
-  let fundMV = 0;
-  let stockMV = 0;
-  for (const a of assets) {
-    const h = computeHolding(a, trades.filter((t) => t.asset_id === a.id));
-    const price = navMap.get(a.id)?.nav ?? 0;
-    const mv = h.shares * price;
-    if (a.type === "fund") fundMV += mv;
-    else stockMV += mv;
-  }
-  const totalMV = fundMV + stockMV;
-
-  // 活钱 + 公积金（accounts.balance 已派生）
-  const cashAndHousing = accounts.reduce((s, a) => s + a.balance, 0);
-  const totalAssets = cashAndHousing + totalMV;
-
-  // XIRR（投资组合收益率）
-  const portfolioXirr = trades.length
-    ? xirr(portfolioFlows(trades, todayStr(), totalMV))
-    : null;
+  const valuation = buildPortfolioValuation(
+    assets,
+    trades,
+    new Map([...navMap].map(([id, nav]) => [id, [nav]])),
+    todayStr()
+  );
+  const { cash, housing } = accountTotals(accounts);
+  // 退休资产 = 活钱 + 已估值投资 + 在途成本；公积金属于净资产，但默认不进入退休测算。
+  const totalAssets = cash + valuation.endValue;
+  const portfolioXirr = valuation.portfolioXirr;
 
   // 月均支出 / 月均储蓄（近12月有流水的月份）
   const monthsWithData = monthSums.length;
+  const monthRange = monthSums.length
+    ? `${monthSums[0].month} 至 ${monthSums[monthSums.length - 1].month}`
+    : "暂无完整月份";
   const avgExpense =
     monthsWithData > 0
       ? monthSums.reduce((s, m) => s + m.expense, 0) / monthsWithData
@@ -210,14 +206,16 @@ export default function RetirementPage() {
                 ¥{fmtMoney(monthlyPassive)}
               </div>
               <div className="stat-hint">
-                XIRR {fmtPct(portfolioXirr)} × 总资产 ÷ 12
+                XIRR {fmtPct(portfolioXirr)} × 退休资产 ÷ 12
                 {monthlyPassive < 0 && " · 投资亏损中"}
               </div>
             </div>
             <div className="card">
               <div className="stat-label">月均支出</div>
               <div className="stat-value num">¥{fmtMoney(avgExpense)}</div>
-              <div className="stat-hint">近 {monthsWithData} 个月平均</div>
+              <div className="stat-hint">
+                最近 {monthsWithData} 个有流水完整月 · {monthRange}
+              </div>
             </div>
             <div className="card">
               <div className="stat-label">退休目标本金</div>
@@ -229,11 +227,13 @@ export default function RetirementPage() {
               </div>
             </div>
             <div className="card">
-              <div className="stat-label">当前总资产</div>
+              <div className="stat-label">当前退休资产</div>
               <div className="stat-value num">¥{fmtMoney(totalAssets)}</div>
               <div className="stat-hint">
-                活钱+公积金 ¥{fmtMoney(cashAndHousing)} · 投资 ¥
-                {fmtMoney(totalMV)}
+                活钱 ¥{fmtMoney(cash)} · 投资+在途 ¥{fmtMoney(valuation.endValue)}
+                <br />另有公积金 ¥{fmtMoney(housing)}，未计入退休测算
+                {valuation.unvalued.length > 0 &&
+                  ` · ${valuation.unvalued.length} 个持仓缺少净值，当前为已知小计`}
               </div>
             </div>
           </div>

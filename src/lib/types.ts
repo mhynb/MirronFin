@@ -124,8 +124,10 @@ export interface InvestmentTxn {
   date: string;
   type: InvestTxnType;
   amount: number; // 金额：申购=投入 / 赎回=收回 / 红利再投=按净值折算的分红额
-  shares: number; // 份额（红利再投=分到的份额）
+  shares: number; // 份额（红利再投=分到的份额）；待确认的申购为 0
   price: number; // 成交单价 / 基金净值
+  /** 1 = 待确认：只记了金额，份额等净值公布后自动补（2026-10-19） */
+  pending?: number;
   account_id: number | null; // 现金账户；红利再投为 null
   // join 展示字段
   asset_name?: string;

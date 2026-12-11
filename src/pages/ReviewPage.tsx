@@ -3,6 +3,15 @@ import { Link } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import Chart from "../components/Chart";
 import AdvisorReport, { type AdvisorContent } from "../components/AdvisorReport";
+import Markdown from "../components/Markdown";
+import { SEARCH_PROVIDERS } from "../lib/webSearch";
+import {
+  addProfileFact,
+  buildProfileBlock,
+  loadProfile,
+  removeProfileFact,
+  type ProfileFact,
+} from "../lib/aiProfile";
 import SYSTEM_PROMPT from "../prompts/advisor_system_prompt.md?raw";
 import {
   appendHistory,
@@ -26,8 +35,6 @@ import {
   maxDrawdown,
   mergeSeries,
   periodXirr,
-  portfolioFlows,
-  xirr,
   type ValuePoint,
 } from "../lib/analytics";
 import {
@@ -38,6 +45,11 @@ import {
   listNavSnapshots,
   listTransactions,
 } from "../lib/db";
+import {
+  accountTotals,
+  buildPortfolioValuation,
+  recentActiveMonthSums,
+} from "../lib/financeSemantics";
 import { fmtMoney, fmtPct, todayStr } from "../lib/format";
 import { BENCHMARK_CSI300 } from "../lib/market";
 import { IconGear, IconSparkle } from "../components/Icons";
@@ -64,19 +76,6 @@ const PRESETS: { key: string; label: string; months: number | null }[] = [
   { key: "3m", label: "近3月", months: 3 },
   { key: "6m", label: "近6月", months: 6 },
   { key: "1y", label: "近1年", months: 12 },
-];
-
-/**
- * AI 复盘的分析视角（技能包）。
- * 名称必须与 advisor_system_prompt.md 里的视角名逐字一致——
- * prompt 靠这个名字去匹配对应的分析清单。
- */
-const AI_SKILLS: { name: string; hint: string }[] = [
-  { name: "全面复盘", hint: "投资、消费、退休三条线各抓最要紧的一点" },
-  { name: "消费诊断", hint: "钱花在哪、哪一笔最该管，会点名具体分类" },
-  { name: "投资组合体检", hint: "攻守配比、集中度、跑赢还是跑输大盘" },
-  { name: "退休进度", hint: "按当前节奏还要多少年，提速杠杆在哪" },
-  { name: "本月复盘", hint: "本月 vs 上月，差多少、因为什么" },
 ];
 
 function shiftMonths(months: number): string {
@@ -156,8 +155,12 @@ export default function ReviewPage() {
     };
   }, [series, bench, effRange]);
 
-  // 汇总指标
-  const totalMV = series[series.length - 1]?.value ?? 0;
+  // 当前估值统一走共享口径：在途按成本计入，缺净值不回退买入价或 0 元。
+  const currentValuation = useMemo(
+    () => buildPortfolioValuation(assets, trades, navsByAsset, todayStr()),
+    [assets, trades, navsByAsset]
+  );
+  const totalMV = currentValuation.endValue;
   const costSum = useMemo(
     () =>
       assets.reduce(
@@ -171,19 +174,9 @@ export default function ReviewPage() {
       ),
     [assets, trades]
   );
-  const netInvested = useMemo(
-    () =>
-      trades.reduce(
-        (s, t) => s + (t.type === "buy" ? t.amount : t.type === "sell" ? -t.amount : 0),
-        0
-      ),
-    [trades]
-  );
-  const totalPnl = totalMV - netInvested;
-  const portfolioXirr = useMemo(
-    () => (series.length ? xirr(portfolioFlows(trades, lastDate, totalMV)) : null),
-    [series, trades, lastDate, totalMV]
-  );
+  const netInvested = currentValuation.netInvested;
+  const totalPnl = currentValuation.totalPnl;
+  const portfolioXirr = currentValuation.portfolioXirr;
   const dd = useMemo(() => maxDrawdown(ranged.s), [ranged.s]);
   const periodPf = useMemo(
     () =>
@@ -315,6 +308,16 @@ export default function ReviewPage() {
         data: alloc.map((p) => +p.stock.toFixed(2)),
       },
       {
+        name: "在途",
+        type: "line",
+        stack: "total",
+        areaStyle: { opacity: 0.3 },
+        showSymbol: false,
+        lineStyle: { width: 1.5 },
+        itemStyle: { color: "#8E8E93" },
+        data: alloc.map((p) => +p.pending.toFixed(2)),
+      },
+      {
         name: "公积金",
         type: "line",
         stack: "total",
@@ -333,13 +336,10 @@ export default function ReviewPage() {
     // 六档投资组合占比 + 已实现收益
     const catMV: Partial<Record<AssetCategory, number>> = {};
     let realized = 0;
-    for (const a of assets) {
-      const h = computeHolding(a, trades.filter((t) => t.asset_id === a.id));
+    for (const h of currentValuation.holdings) {
       realized += h.realized;
-      const navs = navsByAsset.get(a.id) ?? [];
-      const lastNav = navs.length ? navs[navs.length - 1].nav : 0;
-      const mv = h.shares * lastNav;
-      catMV[a.category] = (catMV[a.category] ?? 0) + mv;
+      const mv = h.marketValue ?? 0;
+      catMV[h.asset.category] = (catMV[h.asset.category] ?? 0) + mv;
     }
     const investMV = (Object.values(catMV) as number[]).reduce(
       (s, x) => s + x,
@@ -350,37 +350,23 @@ export default function ReviewPage() {
     const offense = pctOf((catMV.stock ?? 0) + (catMV.qdii ?? 0));
     const defense = pctOf((catMV.bond ?? 0) + (catMV.money ?? 0));
     const commodity = pctOf(catMV.commodity ?? 0);
-    const holdingList = assets.map((a) => {
-      const h = computeHolding(a, trades.filter((t) => t.asset_id === a.id));
-      const navs = navsByAsset.get(a.id) ?? [];
-      const lastNav = navs.length ? navs[navs.length - 1].nav : 0;
-      return { name: a.name, mv: h.shares * lastNav };
-    });
+    const holdingList = currentValuation.holdings.map((h) => ({
+      name: h.asset.name,
+      mv: h.marketValue ?? 0,
+    }));
     const top1 = [...holdingList].sort((x, y) => y.mv - x.mv)[0] ?? null;
     const top1Pct = investMV > 0 && top1 ? top1.mv / investMV : 0;
 
-    // 近 12 个月收支（从全量流水聚合）
-    const monthMap = new Map<string, { income: number; expense: number }>();
-    for (const t of txns) {
-      const k = t.date.slice(0, 7);
-      const e = monthMap.get(k) ?? { income: 0, expense: 0 };
-      if (t.type === "income") e.income += t.amount;
-      else if (t.type === "expense") e.expense += t.amount;
-      monthMap.set(k, e);
-    }
-    const months = [...monthMap.entries()]
-      .sort((x, y) => (x[0] < y[0] ? 1 : -1))
-      .slice(0, 12);
-    const n = Math.max(months.length, 1);
-    const avgIncome = months.reduce((s, [, v]) => s + v.income, 0) / n;
-    const avgExpense = months.reduce((s, [, v]) => s + v.expense, 0) / n;
+    // 最近 12 个有任意流水的完整月份；当前月只做节奏，不进入月均。
+    const monthRows = recentActiveMonthSums(txns, 12);
+    const n = Math.max(monthRows.length, 1);
+    const avgIncome = monthRows.reduce((s, m) => s + m.income, 0) / n;
+    const avgExpense = monthRows.reduce((s, m) => s + m.expense, 0) / n;
     const avgSaving = avgIncome - avgExpense;
     const savingRate = avgIncome > 0 ? avgSaving / avgIncome : null;
 
     // 活钱（非公积金账户余额）
-    const cashBalance = accounts
-      .filter((a) => a.type !== "housing_fund")
-      .reduce((s, a) => s + a.balance, 0);
+    const cashBalance = accountTotals(accounts).cash;
     const cashMonths = avgExpense > 0 ? cashBalance / avgExpense : null;
 
     // 退休进度
@@ -471,9 +457,10 @@ export default function ReviewPage() {
       gap,
       yearsToGo,
       realized,
+      monthRows,
       checks,
     };
-  }, [assets, trades, navsByAsset, txns, accounts, portfolioXirr, totalMV]);
+  }, [currentValuation, txns, accounts, portfolioXirr, totalMV]);
 
   // ---------- 消费侧洞察（AI 摘要专用，纯前端从全量流水算） ----------
   // 此前 AI 只看得到「月均支出」一个总数，关于消费的建议必然是空话。
@@ -618,16 +605,27 @@ export default function ReviewPage() {
     base_url: "https://api.deepseek.com/v1",
     api_key: "",
     model: "deepseek-chat",
+    web_search_provider: "",
+    web_search_api_key: "",
   });
+  // 联网搜索是否真的可用。DeepSeek 内置搜索复用 LLM 的 Key，不需要额外的搜索 Key，
+  // 所以不能用「web_search_api_key 是否为空」一刀切判断（否则 deepseek 永远显示未开启）。
+  const searchReady =
+    cfg.web_search_provider === "deepseek"
+      ? !!cfg.api_key.trim()
+      : !!(cfg.web_search_provider && cfg.web_search_api_key.trim());
+
+  // 长期档案（AI 记得的事）。用户手写或 AI 通过 remember_fact 记录，
+  // 每次复盘/追问都会随 user 消息注入，所以必须放在组件状态里跟着走。
+  const [profile, setProfile] = useState<ProfileFact[]>([]);
+  const [newFact, setNewFact] = useState("");
+  const profileBlock = buildProfileBlock(profile);
   const [report, setReport] = useState<{
     structured: boolean;
     content: AdvisorContent | string;
   } | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [skill, setSkill] = useState(AI_SKILLS[0].name);
-  /** 报告是用哪个视角生成的（生成瞬间锁定，避免中途改视角造成「报告与标签不符」） */
-  const [reportSkill, setReportSkill] = useState(AI_SKILLS[0].name);
   /** agent 状态条文案（"正在查看：分类支出明细…"） */
   const [aiStatus, setAiStatus] = useState("");
   /** 追问对话（随报告持久化，重开可续聊） */
@@ -645,15 +643,13 @@ export default function ReviewPage() {
     // 同时把「观察期摘要」放在顶层，让 AI 看到全局而不是一个个标各自算。
     const NEW_HOLD_DAYS = 90;
     const nowMs = Date.now();
-    const holdings = assets
-      .map((a) => {
-        const h = computeHolding(a, trades.filter((t) => t.asset_id === a.id));
-        const navs = navsByAsset.get(a.id) ?? [];
-        const lastNav = navs.length ? navs[navs.length - 1].nav : 0;
-        const mv = h.shares * lastNav;
-        const pnl = mv - h.cost + h.realized;
-        const pct = totalMV > 0 ? (mv / totalMV) * 100 : 0;
-        const firstBuy = h.trades.find((t) => t.type === "buy")?.date ?? null;
+    const holdings = currentValuation.holdings
+      .map((v) => {
+        const assetTrades = trades.filter((t) => t.asset_id === v.asset.id);
+        const mv = v.marketValue;
+        const pnl = mv == null ? null : mv - v.cost + v.realized;
+        const pct = mv != null && totalMV > 0 ? (mv / totalMV) * 100 : 0;
+        const firstBuy = assetTrades.find((t) => t.type === "buy")?.date ?? null;
         const holdDays = firstBuy
           ? Math.max(
               1,
@@ -661,20 +657,22 @@ export default function ReviewPage() {
             )
           : null;
         return {
-          名称: a.name,
-          类型: a.type === "fund" ? "基金" : "股票",
-          风格: ASSET_CATEGORY_LABEL[a.category] ?? a.category,
+          名称: v.asset.name,
+          类型: v.asset.type === "fund" ? "基金" : "股票",
+          风格: ASSET_CATEGORY_LABEL[v.asset.category] ?? v.asset.category,
           占比百分比: +pct.toFixed(1),
-          市值: +mv.toFixed(2),
-          成本: +h.cost.toFixed(2),
-          大致盈亏: +pnl.toFixed(2),
-          收益率百分比: h.cost > 0 ? +((pnl / h.cost) * 100).toFixed(2) : null,
+          市值: mv == null ? null : +mv.toFixed(2),
+          净值日期: v.navDate,
+          成本: +v.cost.toFixed(2),
+          大致盈亏: pnl == null ? null : +pnl.toFixed(2),
+          收益率百分比:
+            pnl != null && v.cost > 0 ? +((pnl / v.cost) * 100).toFixed(2) : null,
           持有天数: holdDays,
           是否新仓: holdDays != null && holdDays < NEW_HOLD_DAYS,
           首次买入日: firstBuy,
         };
       })
-      .filter((h) => h.市值 > 0);
+      .filter((h) => h.市值 == null || h.市值 > 0);
     const holdDaysList = holdings
       .map((h) => h.持有天数)
       .filter((d): d is number => d !== null);
@@ -682,7 +680,7 @@ export default function ReviewPage() {
     const minHoldDays = holdDaysList.length ? Math.min(...holdDaysList) : 0;
     const allNew = holdings.length > 0 && holdDaysList.every((d) => d < NEW_HOLD_DAYS);
 
-    const buyTrades = trades.filter((t) => t.type === "buy");
+    const buyTrades = trades.filter((t) => t.type === "buy" && !t.pending);
     const sellTrades = trades.filter((t) => t.type === "sell");
     const buyMonths = new Set(buyTrades.map((t) => t.date.slice(0, 7)));
     const lastOpDate = trades.length
@@ -696,8 +694,10 @@ export default function ReviewPage() {
       指标: {
         XIRR年化收益率百分比:
           portfolioXirr == null ? null : +(portfolioXirr * 100).toFixed(2),
-        当前市值: +totalMV.toFixed(2),
-        累计收益: +totalPnl.toFixed(2),
+        当前投资与在途价值已知小计: +totalMV.toFixed(2),
+        在途申购金额: currentValuation.pendingValue,
+        未估值持仓数: currentValuation.unvalued.length,
+        累计收益已知小计: +totalPnl.toFixed(2),
         最大回撤百分比: fullDd ? +(fullDd.pct * 100).toFixed(2) : null,
         区间年化组合百分比:
           fullPeriodPf == null ? null : +(fullPeriodPf * 100).toFixed(2),
@@ -714,8 +714,9 @@ export default function ReviewPage() {
           .filter((a) => a.type === "housing_fund")
           .reduce((s, a) => s + a.balance, 0)
           .toFixed(2),
-        投资组合市值: +f.investMV.toFixed(2),
-        六档占投资组合百分比: {
+        投资组合已确认市值: +f.investMV.toFixed(2),
+        在途申购金额: currentValuation.pendingValue,
+        六档占已确认投资组合百分比: {
           货币: catPct(f.catMV.money ?? 0),
           债券固收: catPct(f.catMV.bond ?? 0),
           混合: catPct(f.catMV.mixed ?? 0),
@@ -726,6 +727,12 @@ export default function ReviewPage() {
       },
       体检: f.checks,
       储蓄与退休: {
+        月均口径: "最近12个有任意流水的完整月份，排除当前月",
+        月均样本月数: f.monthRows.length,
+        月均样本起止: f.monthRows.length
+          ? `${f.monthRows[0].month} 至 ${f.monthRows[f.monthRows.length - 1].month}`
+          : null,
+        退休资产是否包含公积金: false,
         月均收入: +f.avgIncome.toFixed(2),
         月均支出: +f.avgExpense.toFixed(2),
         月均净储蓄: +f.avgSaving.toFixed(2),
@@ -762,6 +769,7 @@ export default function ReviewPage() {
             现金: +last.cash.toFixed(2),
             基金: +last.fund.toFixed(2),
             股票: +last.stock.toFixed(2),
+            在途: +last.pending.toFixed(2),
             公积金: +last.housing.toFixed(2),
           }
         : null,
@@ -770,6 +778,7 @@ export default function ReviewPage() {
         现金: +p.cash.toFixed(2),
         基金: +p.fund.toFixed(2),
         股票: +p.stock.toFixed(2),
+        在途: +p.pending.toFixed(2),
       })),
       持仓概览: holdings,
       持仓观察期: holdings.length
@@ -794,18 +803,19 @@ export default function ReviewPage() {
       },
     };
     return JSON.stringify(summary, null, 2);
-  }, [assets, trades, navsByAsset, totalMV, portfolioXirr, totalPnl, fullDd, fullPeriodPf, fullPeriodBench, alloc, accounts, advisorFacts, spendInsights]);
+  }, [currentValuation, trades, totalMV, portfolioXirr, totalPnl, fullDd, fullPeriodPf, fullPeriodBench, alloc, accounts, advisorFacts, spendInsights]);
 
-  /** 拼 user 消息底座：视角 + 记忆区块 + 摘要 + 双模式说明（报告 JSON / 追问自然语言） */
+  /** 拼 user 消息底座：记忆区块 + 摘要 + 双模式说明（报告 JSON / 追问自然语言）。
+   *  视角参数已于 2026-09-26 移除——焦点由 AI 自己从数据里锁定，不由用户选。 */
   const buildBaseUserMsg = useCallback(
-    (skillName: string, memory: string): string =>
-      `本次分析视角：${skillName}\n\n` +
+    (memory: string): string =>
       memory +
+      profileBlock +
       "以下是这位 MirrorFin 用户的复盘数据摘要：\n" +
-      "- 生成复盘报告时：请作为理财顾问分析并输出 JSON；\n" +
+      "- 生成复盘报告时：先锁定本次 2-3 个焦点再深挖，输出 JSON；\n" +
       "- 之后的追问：用自然语言简洁回答，可继续调用工具查数据。\n\n" +
       buildSummary(),
-    [buildSummary]
+    [buildSummary, profileBlock]
   );
 
   const runAnalysis = useCallback(async () => {
@@ -813,13 +823,12 @@ export default function ReviewPage() {
     setAiError(null);
     setReport(null);
     setChat([]);
-    setReportSkill(skill);
     setAiLoading(true);
     setAiStatus("正在思考…");
     try {
       // 记忆注入：上次报告的结论+建议清单 → AI 先评估执行情况再产出新报告
       const history = await loadHistory();
-      const userMsg = buildBaseUserMsg(skill, buildMemoryBlock(history));
+      const userMsg = buildBaseUserMsg(buildMemoryBlock(history));
       const { reply } = await runAgentLoop(
         [
           { role: "system", content: SYSTEM_PROMPT },
@@ -838,13 +847,12 @@ export default function ReviewPage() {
       setReport(env);
       setReportRaw(reply);
       const date = todayStr();
-      await saveReport({ ...env, skill, date, chat: [] });
+      await saveReport({ ...env, date, chat: [] });
       // 结构化报告才进记忆（纯文本降级说明解析失败，不值得当记忆）
       if (parsed) {
         const c = parsed as unknown as AdvisorContent;
         await appendHistory({
           date,
-          skill,
           结论: c.结论?.一句话,
           最该做的一件事: c.最该做的一件事?.行动,
           建议: (c.建议 ?? []).map((a) => ({
@@ -864,25 +872,32 @@ export default function ReviewPage() {
     } finally {
       setAiLoading(false);
       setAiStatus("");
+      // AI 可能刚通过 remember_fact 写过档案，刷一次状态
+      loadProfile().then(setProfile).catch(() => {});
     }
-  }, [aiLoading, buildBaseUserMsg, skill]);
+  }, [aiLoading, buildBaseUserMsg]);
 
   /** 追问的模型上下文：system + 摘要底座 + 报告原文 + 对话。摘要是现算的——数据始终新鲜 */
   const buildChatContext = useCallback(
     (turns: ChatTurn[]): AgentMessage[] => {
       const msgs: AgentMessage[] = [
         { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: buildBaseUserMsg(reportSkill, "") },
+        { role: "user", content: buildBaseUserMsg("") },
       ];
       if (reportRaw) msgs.push({ role: "assistant", content: reportRaw });
       for (const t of turns) msgs.push({ role: t.role, content: t.content });
       return msgs;
     },
-    [buildBaseUserMsg, reportSkill, reportRaw]
+    [buildBaseUserMsg, reportRaw]
   );
 
-  const sendChat = useCallback(async () => {
-    const q = chatInput.trim();
+  /**
+   * 发一条追问。传 preset 时用预设问句（点「还可以问」气泡），
+   * 不传则取输入框内容——气泡点击时输入框还是空的，必须支持外部传入。
+   */
+  const sendChat = useCallback(
+    async (preset?: string) => {
+    const q = (preset ?? chatInput).trim();
     if (!q || chatLoading || aiLoading || !report) return;
     setChatLoading(true);
     setAiStatus("正在思考…");
@@ -902,7 +917,6 @@ export default function ReviewPage() {
       await saveReport({
         structured: report.structured,
         content: report.content,
-        skill: reportSkill,
         date: todayStr(),
         chat: finalChat,
       });
@@ -915,8 +929,12 @@ export default function ReviewPage() {
     } finally {
       setChatLoading(false);
       setAiStatus("");
+      // 追问里 AI 可能记下了新事实，刷新档案
+      loadProfile().then(setProfile).catch(() => {});
     }
-  }, [chat, chatInput, chatLoading, aiLoading, report, reportSkill, buildChatContext]);
+    },
+    [chat, chatInput, chatLoading, aiLoading, report, buildChatContext]
+  );
 
   const openAi = () => {
     if (aiReady) runAnalysis();
@@ -925,10 +943,13 @@ export default function ReviewPage() {
 
   const saveSettings = async () => {
     try {
+      // Rust 端参数是 snake_case，Tauri 桥接强制转 camelCase —— 这里必须传 camelCase
       await invoke("save_ai_config", {
         baseUrl: cfg.base_url,
         apiKey: cfg.api_key,
         model: cfg.model,
+        webSearchProvider: cfg.web_search_provider,
+        webSearchApiKey: cfg.web_search_api_key,
       });
       setAiReady(true);
       setShowSettings(false);
@@ -938,33 +959,76 @@ export default function ReviewPage() {
     }
   };
 
+  // 长期档案的手动增删。AI 自己记的（remember_fact）也出现在同一列表里，
+  // 但只有用户能删——不给模型悄悄抹掉记忆的权力。
+  const handleAddFact = async () => {
+    const t = newFact.trim();
+    if (!t) return;
+    try {
+      const { facts } = await addProfileFact(t, "user", profile);
+      setProfile(facts);
+      setNewFact("");
+    } catch (e) {
+      setAiError("保存长期档案失败：" + String(e));
+    }
+  };
+
+  const handleRemoveFact = async (id: string) => {
+    try {
+      setProfile(await removeProfileFact(id, profile));
+    } catch (e) {
+      setAiError("删除失败：" + String(e));
+    }
+  };
+
   // 进入页面时检测是否已配置，并回填已保存的配置 + 回显上次的复盘报告
   useEffect(() => {
     if (!loaded) return;
     invoke<boolean>("ai_configured")
       .then(setAiReady)
       .catch(() => setAiReady(false));
-    invoke<{ base_url: string; api_key: string; model: string }>("load_ai_config")
+    invoke<{
+      base_url: string;
+      api_key: string;
+      model: string;
+      web_search_provider?: string;
+      web_search_api_key?: string;
+    }>("load_ai_config")
       .then((saved) => {
         if (saved.api_key || saved.base_url || saved.model) {
-          setCfg(saved);
+          setCfg({
+            base_url: saved.base_url,
+            api_key: saved.api_key,
+            model: saved.model,
+            web_search_provider: saved.web_search_provider ?? "",
+            web_search_api_key: saved.web_search_api_key ?? "",
+          });
         }
       })
       .catch(() => {});
     // 回显最近一次持久化的报告 + 追问对话（不必重新调用 AI）
+    loadProfile()
+      .then(setProfile)
+      .catch(() => {});
     loadReport()
       .then((saved) => {
         if (!saved) return;
-        setReport({
-          structured: saved.structured,
-          content: saved.content as AdvisorContent | string,
-        });
-        if (saved.skill) setReportSkill(saved.skill);
+        let structured = saved.structured;
+        let content = saved.content as AdvisorContent | string;
+        // 历史报告可能是「模型吐了非法 JSON → 只能存成纯文本」的残次品。
+        // 加载时再修一次：jsonrepair 能救回未转义引号这类问题，
+        // 让之前那次失败的报告也正常显示成卡片，而不是逼用户重新跑一遍。
+        if (!structured && typeof content === "string") {
+          const fixed = extractJson(content);
+          if (fixed) {
+            structured = true;
+            content = fixed as unknown as AdvisorContent;
+          }
+        }
+        setReport({ structured, content });
         setChat(saved.chat ?? []);
         setReportRaw(
-          typeof saved.content === "string"
-            ? saved.content
-            : JSON.stringify(saved.content)
+          typeof content === "string" ? content : JSON.stringify(content)
         );
       })
       .catch(() => {});
@@ -1180,6 +1244,18 @@ export default function ReviewPage() {
         >
           <span>AI 理财顾问</span>
           <div className="ai-header-actions">
+            {/* 联网搜索是可选能力（要用户自己的 Key）。不显式提示的话，
+                用户会以为「已经加了联网」→ 问新闻类问题时被答复「查不到」→ 觉得是 bug。
+                这枚小标签就是为了消掉这个误会。 */}
+            {aiReady && !searchReady && (
+              <button
+                className="ai-hint-btn"
+                onClick={() => setShowSettings(true)}
+                title="DeepSeek 自带搜索可直接复用你的 Key；不开启也能用，只是新闻/宏观类问题会明确说查不到"
+              >
+                联网搜索未开启
+              </button>
+            )}
             <button className="btn btn-primary" onClick={openAi} disabled={aiLoading}>
               <IconSparkle />
               {aiLoading ? "分析中…" : "AI 复盘"}
@@ -1194,24 +1270,8 @@ export default function ReviewPage() {
           </div>
         </div>
 
-        {/* 分析视角（技能包）：名字必须与 prompt 里的视角名逐字一致，
-            prompt 靠它匹配对应的分析清单，不是装饰 */}
-        <div className="skill-picker">
-          <span className="skill-picker-label">分析视角</span>
-          <div className="skill-chips">
-            {AI_SKILLS.map((s) => (
-              <button
-                key={s.name}
-                className={"skill-chip" + (skill === s.name ? " active" : "")}
-                title={s.hint}
-                disabled={aiLoading}
-                onClick={() => setSkill(s.name)}
-              >
-                {s.name}
-              </button>
-            ))}
-          </div>
-        </div>
+        {/* 分析视角选择器已于 2026-09-26 移除：焦点改由 AI 从数据里自动锁定，
+            不再让用户在一堆抽象名词里做选择。入口就是上面那个「AI 复盘」按钮。 */}
 
         {aiError ? (
           <div>
@@ -1251,7 +1311,8 @@ export default function ReviewPage() {
             <AdvisorReport
               content={report.content as AdvisorContent}
               checks={advisorFacts.checks}
-              skill={reportSkill}
+              onAsk={(q) => void sendChat(q)}
+              busy={chatLoading}
               metrics={{
                 xirr: portfolioXirr,
                 excess:
@@ -1262,7 +1323,27 @@ export default function ReviewPage() {
               }}
             />
           ) : (
-            <div className="advisor-raw">{String(report.content)}</div>
+            /* 解析失败兜底：以前直接把整份 JSON 原文铺在页面上，用户只会看到
+               一大坨花括号（2026-10-17 真实发生）。现在收进折叠区，主视线给
+               "出了什么事 + 重试"，原文仍保留可查。 */
+            <div>
+              <div className="toast toast-error" style={{ marginBottom: 10 }}>
+                这次报告没能按结构化格式解析（AI 输出里有不合法字符）。可以重新生成一次。
+              </div>
+              <button
+                className="btn btn-ghost"
+                onClick={() => void runAnalysis()}
+                disabled={aiLoading}
+              >
+                重新生成
+              </button>
+              <details className="advisor-raw-box" style={{ marginTop: 12 }}>
+                <summary>查看原始内容</summary>
+                <pre className="advisor-raw-pre">
+                  {String(report.content)}
+                </pre>
+              </details>
+            </div>
           )
         ) : (
           <div className="empty">
@@ -1286,7 +1367,8 @@ export default function ReviewPage() {
                       m.role === "user" ? "chat-user" : "chat-ai"
                     }`}
                   >
-                    {m.content}
+                    {/* AI 回答走 Markdown（加粗/列表/表格）；自己发的原样显示 */}
+                    {m.role === "user" ? m.content : <Markdown text={m.content} />}
                   </div>
                 ))}
               </div>
@@ -1309,7 +1391,7 @@ export default function ReviewPage() {
               />
               <button
                 className="btn btn-primary"
-                onClick={sendChat}
+                onClick={() => void sendChat()}
                 disabled={chatLoading || !chatInput.trim()}
               >
                 发送
@@ -1357,6 +1439,133 @@ export default function ReviewPage() {
                 placeholder="deepseek-chat"
                 onChange={(e) => setCfg({ ...cfg, model: e.target.value })}
               />
+            </div>
+            {/* 长期档案：AI 记得的事。这是「我明明告诉过你」这类断裂感的解药 */}
+            <div
+              style={{
+                marginTop: 18,
+                paddingTop: 16,
+                borderTop: "1px solid var(--border)",
+              }}
+            >
+              <div className="modal-sub" style={{ marginBottom: 10 }}>
+                <strong>AI 记得的事</strong>（长期档案）— 你亲口说过的稳定设定，
+                比如「人情支出是转给父母补贴家用的」。每条都会进入复盘和追问的上下文，
+                不用每次重复解释。
+                {profile.length > 0 && (
+                  <span style={{ color: "var(--text-tertiary)" }}>
+                    （{profile.length} 条）
+                  </span>
+                )}
+              </div>
+              {profile.length === 0 ? (
+                <div className="profile-empty">
+                  还没有记录。下面加一条，或在追问里直接告诉它——它会自己记下来。
+                </div>
+              ) : (
+                <ul className="profile-list">
+                  {profile.map((f) => (
+                    <li key={f.id}>
+                      <span>{f.text}</span>
+                      <button
+                        className="profile-del"
+                        title="删除这条"
+                        onClick={() => void handleRemoveFact(f.id)}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1 }}
+                  value={newFact}
+                  placeholder="例：人情支出是转给父母补贴家用"
+                  onChange={(e) => setNewFact(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      void handleAddFact();
+                    }
+                  }}
+                />
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => void handleAddFact()}
+                  disabled={!newFact.trim()}
+                >
+                  添加
+                </button>
+              </div>
+            </div>
+            {/* 联网搜索：可选能力。不填就不启用，agent 会走「诚实降级」明确说查不到 */}
+            <div
+              style={{
+                marginTop: 18,
+                paddingTop: 16,
+                borderTop: "1px solid var(--border)",
+              }}
+            >
+              <div className="modal-sub" style={{ marginBottom: 8 }}>
+                联网搜索（可选）— 让顾问能查新闻、宏观数据、政策这类实时信息。
+                <strong>DeepSeek 内置搜索直接复用你的 Key</strong>
+                ，不用另配；不开启也能正常用（行情和基金净值本来就不需要 Key），
+                只是这类问题它会明确说"我查不到"，而不是瞎猜。
+              </div>
+              <div
+                style={{
+                  fontSize: 12,
+                  marginBottom: 12,
+                  color: searchReady
+                    ? "var(--status-good)"
+                    : "var(--text-tertiary)",
+                }}
+              >
+                当前状态：{searchReady ? "已开启" : "未开启"}
+              </div>
+              <div className="field" style={{ marginBottom: 14 }}>
+                <label className="field-label">搜索服务商</label>
+                <select
+                  className="input"
+                  style={{ width: "100%" }}
+                  value={cfg.web_search_provider}
+                  onChange={(e) =>
+                    setCfg({ ...cfg, web_search_provider: e.target.value })
+                  }
+                >
+                  <option value="">不启用</option>
+                  {SEARCH_PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label} — {p.hint}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {cfg.web_search_provider === "deepseek" ? (
+                <div
+                  className="modal-sub"
+                  style={{ marginBottom: 14, marginTop: -4 }}
+                >
+                  DeepSeek 内置搜索不需要单独的 Key，直接复用上面填的 API Key
+                  （按次计费 ¥5 / 1000 次，只在真的返回结果时收费）。
+                </div>
+              ) : cfg.web_search_provider ? (
+                <div className="field" style={{ marginBottom: 14 }}>
+                  <label className="field-label">搜索 API Key</label>
+                  <input
+                    className="input"
+                    type="password"
+                    style={{ width: "100%" }}
+                    value={cfg.web_search_api_key}
+                    placeholder="填对应服务商的 Key"
+                    onChange={(e) =>
+                      setCfg({ ...cfg, web_search_api_key: e.target.value })
+                    }
+                  />
+                </div>
+              ) : null}
             </div>
             <div className="modal-actions">
               <button

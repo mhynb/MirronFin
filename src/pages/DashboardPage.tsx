@@ -1,25 +1,29 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Chart from "../components/Chart";
 import ReconcileModal from "../components/ReconcileModal";
 import { IconChevronRight, IconPlus } from "../components/Icons";
 import {
+  aggregatePnl,
   allocationTrend,
   buildAssetValueSeries,
-  computeHolding,
+  dailyPnlSeries,
   flowAdjustedCumReturn,
   lastMonthEnds,
+  latestSettledDate,
   mergeSeries,
   monthRealized,
+  navCoverageByDate,
+  type PnlGranularity,
   type ValuePoint,
 } from "../lib/analytics";
+import { buildPortfolioValuation } from "../lib/financeSemantics";
 import {
   addInvestmentTxn,
   getMeta,
   getOrCreateAsset,
-  latestNav,
   listAccounts,
   listAssets,
   listInvestmentTxns,
@@ -42,6 +46,7 @@ import {
   ASSET_CATEGORY_LABEL,
   type Account,
   type AssetCategory,
+  type InvestmentTxn,
   type MonthSummary,
   type NavPoint,
   type Transaction,
@@ -57,20 +62,57 @@ interface HoldingDraft {
   price: string;
 }
 
+/** 启动同步只做一次（模块级，切页回来不重复全量拉） */
+let startupSynced = false;
+
+const PNL_TABS: { key: PnlGranularity; label: string }[] = [
+  { key: "day", label: "日" },
+  { key: "week", label: "周" },
+  { key: "month", label: "月" },
+  { key: "year", label: "年" },
+];
+
+// 日档不叫「今日」也不叫「昨日」：QDII 净值 T+1/T+2，周一、节假日「昨日」根本没有净值日。
+const PNL_LABEL: Record<PnlGranularity, string> = {
+  day: "最近结算收益",
+  week: "本周收益",
+  month: "本月收益",
+  year: "今年收益",
+};
+
 interface InvestState {
   fundMV: number;
   stockMV: number;
+  /** 已下单但份额待确认的申购金额（钱已经从银行卡出去，只是还没变成份额） */
+  pendingTotal: number;
+  unvaluedCount: number;
   catMV: Partial<Record<AssetCategory, number>>;
   curve: [string, number][];
+  /** 首页收益行：主数字只取已结算日，未结算的当天不进来晃 */
+  pnlDaily: ValuePoint[];
+  pnlTrades: InvestmentTxn[];
+  settledAsOf: string;
+  settledRatio: number;
+  latestAsOf: string;
+  latestRatio: number;
 }
 
 export default function DashboardPage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [granularity, setGranularity] = useState<PnlGranularity>("day");
   const [inv, setInv] = useState<InvestState>({
     fundMV: 0,
     stockMV: 0,
+    pendingTotal: 0,
+    unvaluedCount: 0,
     catMV: {},
     curve: [],
+    pnlDaily: [],
+    pnlTrades: [],
+    settledAsOf: "",
+    settledRatio: 0,
+    latestAsOf: "",
+    latestRatio: 0,
   });
   const [summary, setSummary] = useState<MonthSummary>({
     income: 0,
@@ -107,26 +149,60 @@ export default function DashboardPage() {
     const navsByAsset = new Map<number, NavPoint[]>();
     for (const a of used) {
       const ts = tradesAll.filter((t) => t.asset_id === a.id);
-      const h = computeHolding(a, ts);
-      const nav = await latestNav(a.id);
-      const price = nav?.nav ?? ts[ts.length - 1].price;
-      const mv = h.shares * price;
-      if (a.type === "fund") fundMV += mv;
-      else stockMV += mv;
-      catMV[a.category] = (catMV[a.category] ?? 0) + mv;
       const navs = await listNavSnapshots(a.id);
       navsByAsset.set(a.id, navs);
       perAsset.push(buildAssetValueSeries(ts, navs));
     }
+    const valuation = buildPortfolioValuation(
+      used,
+      tradesAll,
+      navsByAsset,
+      todayStr()
+    );
+    for (const h of valuation.holdings) {
+      const mv = h.marketValue ?? 0;
+      if (h.asset.type === "fund") fundMV += mv;
+      else stockMV += mv;
+      catMV[h.asset.category] = (catMV[h.asset.category] ?? 0) + mv;
+    }
     const merged = mergeSeries(perAsset);
     const curveFull = flowAdjustedCumReturn(merged, tradesAll);
+    // 主数字只认「已结算」的净值日：覆盖 ≥99% 持仓市值的那一天。
+    // 只数会骗人 —— 16 只 QDII 没更新可能只占 18% 的钱，所以按市值判定。
+    const navDates = [...navsByAsset.values()].flatMap((ns) =>
+      ns.map((n) => n.date)
+    );
+    const allDates = [...new Set(navDates)].sort();
+    const coverage = navCoverageByDate(
+      used,
+      tradesAll,
+      navsByAsset,
+      allDates.slice(-14)
+    );
+    const latestAsOf = allDates[allDates.length - 1] ?? "";
+    const settledAsOf = latestSettledDate(coverage) ?? latestAsOf;
+    const settledRatio =
+      coverage.find((c) => c.date === settledAsOf)?.ratio ?? 0;
+    const latestRatio =
+      coverage.find((c) => c.date === latestAsOf)?.ratio ?? 0;
+    const pnlDaily = settledAsOf
+      ? dailyPnlSeries(merged, tradesAll).filter((p) => p.date <= settledAsOf)
+      : [];
     setInv({
       fundMV,
       stockMV,
+      pendingTotal: valuation.pendingValue,
+      unvaluedCount: valuation.unvalued.length,
       catMV,
       curve: curveFull.map(
         (p) => [p.date, +(p.value * 100).toFixed(2)] as [string, number]
       ),
+      pnlDaily,
+      pnlTrades: tradesAll,
+      settledAsOf,
+      settledRatio,
+      latestAsOf,
+      latestRatio,
     });
     setInvRealized(monthRealized(tradesAll, month));
     // 净资产月度序列：喂 hero 迷你走势曲线 + 「较上月」环比
@@ -138,7 +214,9 @@ export default function DashboardPage() {
       navsByAsset,
       accs
     );
-    setNwSeries(alloc.map((p) => p.cash + p.fund + p.stock + p.housing));
+    setNwSeries(
+      alloc.map((p) => p.cash + p.fund + p.stock + p.housing + p.pending)
+    );
   }, []);
 
   useEffect(() => {
@@ -257,15 +335,20 @@ export default function DashboardPage() {
     }
   }
 
-  // 启动时增量同步行情；有新数据则刷新投资部分
+  // 打开软件就拉一次最新数据（force 绕过节流），不用手动去同步。
+  // 进程内只做一次，避免每次切回首页重复全量请求。
   useEffect(() => {
+    if (startupSynced) return;
+    startupSynced = true;
     (async () => {
-      const r = await syncAllMarketData();
+      const r = await syncAllMarketData({ force: true });
       if (r.ok && r.message === "行情同步完成") await loadInvestments();
     })();
   }, [loadInvestments]);
 
-  // 超 7 天未备份 → 轻提醒（设计文档 §四）
+  // 超 30 天没「导出到另一台设备」→ 轻提醒（2026-10-19 从 7 天放宽）。
+  // 本机快照已改为每天自动做（backups/ 目录，保留 30 份），防的是写坏/误删这类小事故；
+  // 这里提醒的是低频但致命的「整盘故障」——必须存到 U 盘/网盘/另一台机器才算数。
   useEffect(() => {
     getMeta("last_backup_at").then((v) => {
       if (!v) {
@@ -273,7 +356,7 @@ export default function DashboardPage() {
         return;
       }
       const days = (Date.now() - new Date(v).getTime()) / 86400000;
-      if (days > 7) setShowBackup(true);
+      if (days > 30) setShowBackup(true);
     });
   }, []);
 
@@ -291,7 +374,8 @@ export default function DashboardPage() {
     }
   }
 
-  const netWorth = cash + inv.fundMV + inv.stockMV + housingBalance;
+  const netWorth =
+    cash + inv.fundMV + inv.stockMV + housingBalance + inv.pendingTotal;
   const balance = summary.income - summary.expense;
 
   // hero 大数字：整数/小数拆开，小数降级
@@ -321,6 +405,50 @@ export default function DashboardPage() {
       points: pts.map((p) => p.join(",")).join(" "),
       end: pts[pts.length - 1],
     };
+  })();
+
+  // 首页收益行：日 / 周 / 月 / 年切换，共用同一条每日盈亏序列
+  const pnlBuckets = useMemo(
+    () => aggregatePnl(inv.pnlDaily, inv.pnlTrades, granularity),
+    [inv.pnlDaily, inv.pnlTrades, granularity]
+  );
+  const pnlCurrent =
+    pnlBuckets.length > 0 ? pnlBuckets[pnlBuckets.length - 1] : null;
+  const pnlBars = (() => {
+    const items = pnlBuckets.slice(-16);
+    if (items.length === 0) return null;
+    const W = 200;
+    const H = 44;
+    const mid = H / 2;
+    const max = Math.max(1, ...items.map((b) => Math.abs(b.value)));
+    const step = W / items.length;
+    const bw = Math.min(8, step * 0.6);
+    return items.map((b, i) => {
+      const h = Math.max(1.5, (Math.abs(b.value) / max) * (mid - 2));
+      return {
+        key: b.key,
+        x: +(i * step + (step - bw) / 2).toFixed(1),
+        y: +(b.value >= 0 ? mid - h : mid).toFixed(1),
+        w: +bw.toFixed(1),
+        h: +h.toFixed(1),
+        rise: b.value >= 0,
+      };
+    });
+  })();
+  const pnlSub = (() => {
+    if (!pnlCurrent) return "";
+    if (granularity === "day") {
+      const pending =
+        inv.latestAsOf > inv.settledAsOf
+          ? ` · ${inv.latestAsOf.slice(5)} 待结算（${(inv.latestRatio * 100).toFixed(0)}%）`
+          : "";
+      return `${inv.settledAsOf} 已结算 · 覆盖 ${(inv.settledRatio * 100).toFixed(1)}% 持仓市值${pending}`;
+    }
+    const flow =
+      pnlCurrent.flow < 0
+        ? `净收回 ¥${fmtMoney(Math.abs(pnlCurrent.flow))}`
+        : `本期投入 ¥${fmtMoney(pnlCurrent.flow)}`;
+    return `${pnlCurrent.from} ~ ${pnlCurrent.to} · ${flow}`;
   })();
 
   const allocOption = {
@@ -399,8 +527,9 @@ export default function DashboardPage() {
       {showBackup && (
         <div className="banner">
           <span style={{ flex: 1 }}>
-            数据只存在这台电脑上，超过 7 天没备份了。导一份到 U
-            盘或网盘吧，加密打包后续版本支持。
+            数据只存在这台电脑上，超过 30 天没往别处导出过了。建议每一两个月导一份到
+            U 盘或网盘——只有存到<strong>另一台设备</strong>上才防得了硬盘整盘故障
+            （本机每天已自动存快照，但它救不了整块盘）。
           </span>
           <button className="btn btn-primary" onClick={doBackup}>
             立即备份
@@ -417,7 +546,9 @@ export default function DashboardPage() {
       )}
 
       <div className="card hero-card section-gap">
-        <div className="hero-label">净资产</div>
+        <div className="hero-label">
+          净资产{inv.unvaluedCount > 0 ? "（已知小计）" : ""}
+        </div>
         <div className="hero-top">
           <div className="hero-value num">
             ¥{nwInt}
@@ -459,10 +590,83 @@ export default function DashboardPage() {
           )}
           现金 ¥{fmtMoney(cash)} · 基金 ¥{fmtMoney(inv.fundMV)} · 股票 ¥
           {fmtMoney(inv.stockMV)}
+          {inv.pendingTotal > 0.005 && (
+            <> · 在途 ¥{fmtMoney(inv.pendingTotal)}</>
+          )}
           {housingBalance > 0.005 && (
             <> · 公积金 ¥{fmtMoney(housingBalance)}</>
           )}
+          {inv.unvaluedCount > 0 && (
+            <> · {inv.unvaluedCount} 个持仓缺少净值，未计入</>
+          )}
         </div>
+        {pnlCurrent && (
+          <div className="hero-pnl">
+            <div className="hero-pnl-head">
+              <span className="hero-pnl-label">{PNL_LABEL[granularity]}</span>
+              <div className="hero-pnl-tabs">
+                {PNL_TABS.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    className={`hero-pnl-tab${
+                      granularity === t.key ? " is-active" : ""
+                    }`}
+                    onClick={() => setGranularity(t.key)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="hero-pnl-body">
+              <div>
+                <div
+                  className={`hero-pnl-value num ${
+                    pnlCurrent.value > 0.005
+                      ? "text-rise"
+                      : pnlCurrent.value < -0.005
+                      ? "text-fall"
+                      : ""
+                  }`}
+                >
+                  {pnlCurrent.value >= 0 ? "+" : "-"}¥{fmtMoney(Math.abs(pnlCurrent.value))}
+                </div>
+                <div className="hero-pnl-sub">{pnlSub}</div>
+              </div>
+              {pnlBars && (
+                <svg
+                  className="hero-pnl-bars"
+                  width="200"
+                  height="44"
+                  viewBox="0 0 200 44"
+                  role="img"
+                  aria-label="近期盈亏柱状示意，红色为正、绿色为负"
+                >
+                  <line
+                    x1="0"
+                    y1="22"
+                    x2="200"
+                    y2="22"
+                    stroke="var(--border)"
+                    strokeWidth="1"
+                  />
+                  {pnlBars.map((b) => (
+                    <rect
+                      key={b.key}
+                      x={b.x}
+                      y={b.y}
+                      width={b.w}
+                      height={b.h}
+                      rx="1"
+                      fill={b.rise ? "var(--rise)" : "var(--fall)"}
+                    />
+                  ))}
+                </svg>
+              )}
+            </div>
+          </div>
+        )}
         <div className="hero-metrics">
           <div className="hero-metric">
             <div className="hero-metric-label">本月收入</div>

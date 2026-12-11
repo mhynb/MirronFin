@@ -279,6 +279,88 @@ input[type="number"] {
   margin-top: 8px;
 }
 
+/* 收益行：净资产仍是唯一焦点，这里只用 22px 数字 + 留白分隔，不另起卡片 */
+.hero-pnl {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.hero-pnl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.hero-pnl-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.hero-pnl-tabs {
+  display: flex;
+  gap: 2px;
+}
+
+.hero-pnl-tab {
+  padding: 3px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-tertiary);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.hero-pnl-tab:hover {
+  color: var(--text-secondary);
+}
+
+.hero-pnl-tab.is-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.hero-pnl-body {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 8px;
+}
+
+.hero-pnl-body > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.hero-pnl-value {
+  font-size: 22px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hero-pnl-sub {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-top: 3px;
+}
+
+.hero-pnl-bars {
+  flex-shrink: 0;
+  display: block;
+}
+
+@media (max-width: 720px) {
+  .hero-pnl-bars {
+    display: none;
+  }
+}
+
 .hero-metrics {
   display: flex;
   flex-wrap: wrap;
@@ -438,6 +520,11 @@ input[type="number"] {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
+.segmented button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -497,6 +584,28 @@ input[type="number"] {
 
 .amount-input::placeholder {
   color: var(--text-tertiary);
+}
+
+/* 「记什么」下的折算/对账摘要：不是提示框，是这一行的"结果"——
+   用一条虚线把输入区和结果区隔开，跟表单其他部分同一套排版语言。 */
+.form-summary {
+  grid-column: span 2;
+  margin-top: -2px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.form-summary strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.form-summary .form-summary-strong {
+  font-size: 15px;
 }
 
 .form-grid {
@@ -1004,6 +1113,87 @@ input[type="number"] {
   overflow-y: auto;
 }
 
+/* 持仓列表排序栏（2026-10-17）：市值 / 收益金额 / 收益率 / XIRR 年化。
+   轻量化——只是一排胶囊，不加卡片不加边框，避免抢走列表本身的注意力。 */
+.hold-sort {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 8px 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  /* 列表可滚动（.mv-list 有 max-height + overflow-y）——排序栏必须吸顶，
+     否则标的多了往下滚就找不到排序控件了。背景要不透明，否则会透出下面的卡片 */
+  position: sticky;
+  top: -8px; /* 抵消 .mv-list 的 padding: 8px，让吸顶后无缝 */
+  z-index: 2;
+  background: var(--bg-surface);
+}
+
+.hold-sort-label {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin-right: 2px;
+}
+
+/* 在途申购条：偏提示性、不抢排序栏的注意力 */
+.hold-pending {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  background: var(--accent-soft);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  margin: 4px 8px 8px;
+}
+
+.hold-pending-names {
+  color: var(--text-tertiary);
+}
+
+.hold-pending-note {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.hold-sort-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.15s var(--ease);
+}
+
+.hold-sort-chip:hover:not(.active) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.hold-sort-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.hold-sort-arrow {
+  font-size: 11px;
+  line-height: 1;
+}
+
 .asset-item {
   padding: 12px;
   border-radius: var(--radius-sm);
@@ -1486,6 +1676,81 @@ input[type="number"] {
   gap: 8px;
 }
 
+/* 「联网搜索未开启」提示：只在没配 Key 时出现。
+   刻意做成弱提示而不是警示条——它是可选能力，不该抢主按钮的注意力。 */
+.ai-hint-btn {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-tertiary);
+  background: transparent;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  padding: 6px 10px;
+  cursor: pointer;
+  transition: color 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+
+.ai-hint-btn:hover {
+  color: var(--text-secondary);
+  border-color: var(--text-tertiary);
+}
+
+/* 长期档案（AI 记得的事）：列表 + 单条删除 */
+.profile-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.profile-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--bg-page);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+
+.profile-list li > span {
+  flex: 1;
+  word-break: break-word;
+}
+
+.profile-del {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+  transition: color 0.15s var(--ease);
+}
+
+.profile-del:hover {
+  color: var(--danger);
+}
+
+.profile-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 1.6;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+
 /* 图标按钮（配合 .btn 使用，正方形） */
 .btn-icon {
   width: 36px;
@@ -1493,82 +1758,94 @@ input[type="number"] {
   flex: none;
 }
 
-/* Markdown 渲染（AI 顾问结论） */
-.advisor-md {
-  font-size: 14px;
+/* Markdown 渲染（AI 追问回答 / JSON 解析失败时的降级文本）。
+   外层 .chat-msg 带了 white-space: pre-wrap 用于用户原文发什么就显示什么，
+   但 Markdown 自己负责段落与换行，不重置会出现莫名的空白 */
+.chat-md {
+  font-size: 13px;
   line-height: 1.7;
   color: var(--text-primary);
   word-break: break-word;
+  white-space: normal;
 }
 
-.advisor-md h1,
-.advisor-md h2,
-.advisor-md h3 {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 16px 0 8px;
-  line-height: 1.4;
-}
-
-.advisor-md h1:first-child,
-.advisor-md h2:first-child,
-.advisor-md h3:first-child {
+/* 容器内首个元素不要上边距，否则气泡顶部会凭空多出一截空白 */
+.chat-md > :first-child {
   margin-top: 0;
 }
 
-.advisor-md p {
+.chat-md > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-md h1,
+.chat-md h2,
+.chat-md h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 14px 0 6px;
+  line-height: 1.5;
+}
+
+.chat-md h1:first-child,
+.chat-md h2:first-child,
+.chat-md h3:first-child {
+  margin-top: 0;
+}
+
+.chat-md p {
   margin: 8px 0;
 }
 
-.advisor-md ul,
-.advisor-md ol {
+.chat-md ul,
+.chat-md ol {
   padding-left: 22px;
   margin: 8px 0;
 }
 
-.advisor-md li {
+.chat-md li {
   margin: 4px 0;
 }
 
-.advisor-md strong {
+.chat-md strong {
   font-weight: 600;
 }
 
-.advisor-md code {
+.chat-md code {
   background: rgba(0, 0, 0, 0.05);
   padding: 1px 5px;
   border-radius: 5px;
   font-size: 12px;
 }
 
-.advisor-md blockquote {
+.chat-md blockquote {
   border-left: 3px solid var(--border);
   margin: 8px 0;
   padding: 2px 12px;
   color: var(--text-secondary);
 }
 
-.advisor-md hr {
+.chat-md hr {
   border: none;
   border-top: 1px solid var(--border);
   margin: 14px 0;
 }
 
-.advisor-md table {
+.chat-md table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
-.advisor-md th,
-.advisor-md td {
+.chat-md th,
+.chat-md td {
   border: 1px solid var(--border);
   padding: 6px 8px;
   text-align: left;
 }
 
-.advisor-md a {
+.chat-md a {
   color: var(--accent);
 }
 
@@ -1788,69 +2065,139 @@ input[type="number"] {
   margin-top: 4px;
 }
 
-/* ---------- AI 复盘：分析视角（技能包） ---------- */
+/* ---------- AI 复盘：本次焦点 / 折叠区 / 还可以问（2026-09-26 重构） ---------- */
 
-.skill-picker {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding-bottom: 14px;
-  margin-bottom: 14px;
-  border-bottom: 1px solid var(--border);
+/* 本次焦点：这次 AI 替你盯了哪几条线。
+   视觉上用左侧 accent 竖线锚住，比再加一张卡更轻 */
+.advisor-focus-item {
+  padding: 8px 0 8px 12px;
+  border-left: 2px solid var(--accent);
+  margin-bottom: 10px;
 }
 
-.skill-picker-label {
+.advisor-focus-item:last-child {
+  margin-bottom: 0;
+}
+
+.advisor-focus-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.5;
+}
+
+.advisor-focus-why {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  margin-top: 3px;
+}
+
+/* 解析失败兜底：原始 JSON 收进折叠区，别铺屏 */
+.advisor-raw-box > summary {
+  cursor: pointer;
   font-size: 12px;
   color: var(--text-tertiary);
+  margin-bottom: 8px;
 }
 
-.skill-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-/* 5 个视角用胶囊横排，比 segmented 省地方也好换行 */
-.skill-chip {
-  padding: 5px 12px;
+.advisor-raw-pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-secondary);
+  background: var(--bg-page);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
+  padding: 12px;
+}
+
+/* 折叠区：先给结论，细节按需展开 */
+.advisor-details {
+  margin-top: 4px;
+}
+
+.advisor-details-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 0;
+  border: none;
+  border-top: 1px solid var(--border);
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 0.15s var(--ease);
+}
+
+.advisor-details-toggle:hover {
+  color: var(--accent);
+}
+
+.advisor-caret {
+  display: inline-block;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--text-tertiary);
+  transition: transform 0.2s var(--ease);
+}
+
+.advisor-caret.open {
+  transform: rotate(90deg);
+}
+
+.advisor-details-body {
+  padding-top: 4px;
+}
+
+/* 还可以问：AI 留下的追问入口，点一下直接发问。
+   重活（基金费率尽调、追涨检测）就靠这个入口按需触发，不进默认流程 */
+.advisor-suggest {
+  margin-top: 16px;
+}
+
+.advisor-suggest-label {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin-bottom: 8px;
+}
+
+.advisor-suggest-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.advisor-suggest-chip {
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+  text-align: left;
   cursor: pointer;
   transition: all 0.15s var(--ease);
 }
 
-.skill-chip:hover:not(:disabled):not(.active) {
+.advisor-suggest-chip:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
-}
-
-.skill-chip.active {
   background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 500;
 }
 
-.skill-chip:disabled {
+.advisor-suggest-chip:disabled {
   cursor: default;
   opacity: 0.55;
-}
-
-/* 报告顶部标注本次生成的视角（生成瞬间锁定，不与选择器联动） */
-.advisor-skill-tag {
-  display: inline-block;
-  margin-bottom: 12px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 500;
 }
 
 /* AI 引用的数据出处，便于用户核对——也是「不许瞎编」的可见约束 */
@@ -1871,15 +2218,6 @@ input[type="number"] {
   padding-top: 16px;
   border-top: 1px solid var(--border);
   line-height: 1.5;
-}
-
-/* 解析失败的纯文本回退 */
-.advisor-raw {
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--text-primary);
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 /* ---------- AI 追问对话（agent 化） ---------- */
