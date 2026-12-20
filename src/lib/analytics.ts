@@ -518,6 +518,23 @@ export function allNavsSettled(
   );
 }
 
+/**
+ * 收益行副标题里的「待结算」提示。
+ * 周末净值不披露，那句「12-11 待结算（83%）」会整周末挂着，
+ * 看着像程序卡住，其实是在等基金公司 —— 周末改成明确的休市说明。
+ */
+export function pnlPendingHint(
+  settledAsOf: string,
+  latestAsOf: string,
+  latestRatio: number,
+  now: Date = new Date()
+): string {
+  if (latestAsOf <= settledAsOf) return "";
+  const dow = now.getDay();
+  if (dow === 0 || dow === 6) return " · 周末休市，下一批净值待公布";
+  return ` · ${latestAsOf.slice(5)} 待结算（${(latestRatio * 100).toFixed(0)}%）`;
+}
+
 export function benchmarkCumReturn(bench: ClosePoint[]): ValuePoint[] {
   if (bench.length === 0) return [];
   const base = bench[0].close;

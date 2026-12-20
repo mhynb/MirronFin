@@ -1,29 +1,89 @@
-/* MirrorFin 全局样式 —— Apple HIG 极简（见 design-system/mirrorfin/MASTER.md） */
+/* MirrorFin 全局样式 —— Apple HIG 极简（见 design-system/mirrorfin/MASTER.md）
+   2026-12-19 重构：补齐字体光学尺寸、材质分层、弹簧动效、44px 点击目标四块。
+   旧 CSS 变量名全部保留（只改值 + 新增），任何页面/组件里的 var(--xxx) 都不会失效。 */
 
 :root {
+  /* ---------- 色彩（值与 2026-09 版一致，仅新增材质层） ---------- */
   --text-primary: #1d1d1f;
   --text-secondary: #6e6e73;
   --text-tertiary: #aeaeb2;
   --bg-page: #f5f5f7;
   --bg-surface: #ffffff;
-  --bg-sidebar: rgba(245, 245, 247, 0.85);
   --accent: #007aff;
   --accent-soft: rgba(0, 122, 255, 0.1);
   --rise: #e13c39; /* 涨/收入/正收益：红（中国约定） */
   --fall: #18a058; /* 跌/负收益：绿 */
   --border: #e5e5ea;
   --danger: #ff3b30;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 2px 8px rgba(0, 0, 0, 0.03);
-  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.12);
-  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
   /* 诊断/风险/建议三档状态色——独立于涨跌红绿(--rise/--fall)，
      避免把"红=好"和"红=警示"语义混淆 */
   --status-good: #0ea5a5; /* teal：好/低/健康 */
   --status-warn: #d97706; /* amber：一般/中 */
   --status-bad: #e0704a; /* coral：差/高/需关注 */
+
+  /* ---------- 材质（Material）----------
+     层级靠材质厚度编码：chrome 层通透、内容层实色、浮层更厚。
+     铁律：内容层内部不叠 blur（轻材质上不叠轻材质）。 */
+  --bg-sidebar: rgba(250, 250, 252, 0.72); /* 侧栏 = chrome，最薄 */
+  --material-chrome: rgba(250, 250, 252, 0.72);
+  --material-thick: rgba(255, 255, 255, 0.86); /* 分段滑块 / 吸顶栏 */
+  --material-pop: rgba(255, 255, 255, 0.92); /* modal / tooltip */
+  --material-highlight: rgba(255, 255, 255, 0.6); /* 亮顶边 = 光打在材质上 */
+  --material-seam: rgba(0, 0, 0, 0.06); /* 材质边缘的暗缝，与亮顶边成对 */
+  --blur-chrome: saturate(180%) blur(20px);
+  --blur-pop: saturate(190%) blur(32px);
+
+  /* ---------- 字体 ----------
+     铁律：Segoe UI Variable 必须排在雅黑前面。
+     雅黑自带拉丁字形，排前面会把所有数字/英文吃成雅黑的；
+     Segoe UI Variable 没有 CJK，中文会逐字回退到雅黑 —— 这才是我们要的分工。
+
+     2026-12-20 修正：SegUIVar.ttf 系统里只有一份、注册家族名仅 "Segoe UI Variable"。
+     "Segoe UI Variable Text/Display" 是 opsz 轴上的命名实例（nameID 273/274），
+     不是独立 family——写进 font-family 匹配不到，会静默回退。
+     正解：只写真实家族名，光学尺寸交给 font-optical-sizing: auto 自动插值
+     （60px → opsz 36 Display 端，13px → opsz ~13 Text 端），标准且可控。 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+
+  /* ---------- 形状 ---------- */
+  --radius-sm: 10px; /* 输入框、小按钮（8 → 10） */
+  --radius-md: 16px; /* 卡片（12 → 16） */
+  --radius-lg: 22px; /* 弹层、大容器（16 → 22） */
+  --radius-pill: 999px;
+
+  /* ---------- 阴影：靠表面差 + 极柔投影分层，不再靠 hairline 边框 ---------- */
+  --shadow-card: 0 0 0 0.5px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03),
+    0 6px 20px -6px rgba(0, 0, 0, 0.05);
+  --shadow-pop: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 12px 40px -8px rgba(0, 0, 0, 0.16),
+    0 2px 8px rgba(0, 0, 0, 0.05);
+
+  /* ---------- 动效 ----------
+     --ease 保留给存量 transition；新代码优先用 --spring（临界阻尼，无 overshoot）。 */
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-fast: 150ms;
+  --dur-base: 240ms;
+  --dur-slow: 380ms;
+
+  /* ---------- 字号阶梯（2026-12-20）----------
+     全局只有 7 档，任何新增字号优先取这些 token，不再随手写字面量。
+     之前 11/12/13px 三档碎片化、body 提到 15px 又传不下去，
+     根因是 80 处写死字号。这里给语义档，后续按类名收敛。 */
+  --fs-caption: 12px; /* 三级辅助、时间戳、脚注（11px 太小，提到 12） */
+  --fs-footnote: 13px; /* 次要说明、卡片副标题 */
+  --fs-body: 15px; /* 正文（= body 基准） */
+  --fs-subhead: 17px; /* 次级指标值 */
+  --fs-title: 20px; /* 区块标题 */
+  --fs-large: 34px; /* 页面 Large Title */
+  --fs-hero: 60px; /* 每页唯一 hero 数字 */
+
+  /* ---------- 尺寸 ---------- */
+  --tap-min: 44px; /* 点击目标下限（HIG） */
 }
 
 * {
@@ -39,31 +99,43 @@ body,
 }
 
 body {
-  font-family: -apple-system, "SF Pro Display", "SF Pro Text", "PingFang SC",
-    "Microsoft YaHei", "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   background: var(--bg-page);
   color: var(--text-primary);
-  font-size: 14px;
+  font-size: var(--fs-body);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  /* 让可变字体的光学尺寸轴随字号自动插值：大字号自动收紧、小字号放宽。
+     雅黑没有 opsz 轴，这条对回退到的中文字体无副作用。 */
+  font-optical-sizing: auto;
   user-select: none;
 }
 
+/* 数字等宽：报表对齐的灵魂。
+   Segoe UI Variable 有 tnum 特性（雅黑没有），换成新字体栈后这条才第一次真正生效。 */
 .num,
 input[type="number"] {
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.16);
-  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.14);
+  border-radius: 999px;
+  /* 透明边框 + background-clip：滚动条悬停时才显形，静止时不抢注意力 */
+  border: 3px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.28);
+  background: rgba(0, 0, 0, 0.3);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -77,31 +149,35 @@ input[type="number"] {
   overflow: hidden;
 }
 
+/* 侧栏 = chrome 层（最薄材质）。亮顶边 + 暗缝成对，模拟光打在材质上。 */
 .sidebar {
-  width: 220px;
+  width: 232px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  padding: 24px 12px 16px;
-  background: var(--bg-sidebar);
-  backdrop-filter: saturate(180%) blur(20px);
-  border-right: 1px solid var(--border);
+  padding: 20px 12px 16px;
+  background: var(--material-chrome);
+  backdrop-filter: var(--blur-chrome);
+  -webkit-backdrop-filter: var(--blur-chrome);
+  border-right: 1px solid var(--material-seam);
+  box-shadow: inset -1px 0 0 var(--material-highlight);
 }
 
 .brand {
-  padding: 0 12px 20px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 16px;
+  padding: 0 12px 16px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--material-seam);
 }
 
 .brand-name {
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: 0.2px;
+  font-family: var(--font-display);
+  font-size: var(--fs-subhead);
+  font-weight: 600;
+  letter-spacing: -0.2px;
 }
 
 .brand-sub {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-secondary);
   margin-top: 2px;
 }
@@ -113,35 +189,64 @@ input[type="number"] {
   flex: 1;
 }
 
+/* 导航分组小标题：只在分组之间出现，靠留白 + 三级色，不加线条 */
+.nav-group-label {
+  padding: 14px 12px 4px;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  color: var(--text-tertiary);
+  letter-spacing: 0.3px;
+}
+
+/* 第一组直接接品牌区，不需要再顶上留白 */
+.nav > div:first-child .nav-group-label {
+  padding-top: 2px;
+}
+
 .nav-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px;
+  /* 44px 点击目标（原 34px，不达 HIG 下限） */
+  min-height: var(--tap-min);
+  padding: 0 12px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   text-decoration: none;
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--spring);
 }
 
 .nav-item:hover {
-  background: rgba(0, 0, 0, 0.04);
+  background: rgba(0, 0, 0, 0.045);
   color: var(--text-primary);
 }
 
+.nav-item:active {
+  transform: scale(0.975);
+}
+
+/* 选中态 = 立体 pill：材质底 + 内高光 + 极柔投影，不再是平涂色块 */
 .nav-item.active {
-  background: var(--accent-soft);
+  background: var(--material-thick);
   color: var(--accent);
   font-weight: 600;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.05),
+    0 1px 2px rgba(0, 0, 0, 0.06), 0 3px 10px -4px rgba(0, 0, 0, 0.08),
+    inset 0 0.5px 0 var(--material-highlight);
+}
+
+.nav-item.active svg {
+  color: var(--accent);
 }
 
 .sidebar-foot {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
-  padding: 8px 12px 0;
+  padding: 12px 12px 0;
 }
 
 .main {
@@ -153,7 +258,7 @@ input[type="number"] {
 .page {
   max-width: 1080px;
   margin: 0 auto;
-  padding: 32px;
+  padding: 36px 32px 48px;
 }
 
 .page-header {
@@ -164,34 +269,39 @@ input[type="number"] {
   margin-bottom: 28px;
 }
 
+/* Large Title 档：34px / 700 / 负字距。大字号必须收字距，固定字距在小字号上是错的 */
 .page-title {
-  font-size: 32px;
+  font-family: var(--font-display);
+  font-size: var(--fs-large);
   font-weight: 700;
-  letter-spacing: -0.5px;
+  line-height: 1.15;
+  letter-spacing: -0.7px;
 }
 
 .page-sub {
   color: var(--text-secondary);
-  font-size: 13px;
-  margin-top: 4px;
+  font-size: var(--fs-footnote);
+  margin-top: 6px;
 }
 
-/* ---------- 卡片 ---------- */
+/* ---------- 卡片 ----------
+   层级靠「白表面浮在灰底上」+ 极柔投影，不再靠 1px hairline 边框。
+   投影里那圈 0.5px 扩散环就是替代品：它不占布局宽度，也不会和相邻卡片叠成粗线。 */
 
 .card {
   background: var(--bg-surface);
-  border: 1px solid rgba(0, 0, 0, 0.04);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-card);
-  padding: 24px;
+  padding: 26px;
 }
 
+/* 卡片标题：13px / 600 次文字色。层级靠字重 + 颜色，不靠字号放大 */
 .card-title {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 600;
   letter-spacing: 0.2px;
   color: var(--text-secondary);
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .stat-grid {
@@ -202,11 +312,12 @@ input[type="number"] {
 }
 
 .stat-label {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-secondary);
 }
 
 .stat-value {
+  font-family: var(--font-display);
   font-size: 28px;
   font-weight: 600;
   letter-spacing: -0.6px;
@@ -216,9 +327,10 @@ input[type="number"] {
 }
 
 .stat-hint {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   margin-top: 6px;
+  line-height: 1.5;
 }
 
 .text-rise {
@@ -230,23 +342,27 @@ input[type="number"] {
 
 /* ---------- Hero 卡（每页唯一视觉焦点） ----------
    大数字剧场感：hero 数字与正文形成 4 倍级差，
-   次级指标用横向指标带（沿用 pace-strip 的竖分隔线语言）主动退让 */
+   次级指标用横向指标带主动退让。
+   数字走 Display 字体（opsz 光学尺寸轴在 60px 会自动收紧字形）。 */
 
 .hero-card {
-  padding: 28px 28px 24px;
+  padding: 30px 30px 26px;
 }
 
 .hero-label {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 500;
   color: var(--text-secondary);
+  letter-spacing: 0.1px;
 }
 
 .hero-value {
-  font-size: 60px;
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
+  font-size: var(--fs-hero);
   font-weight: 400;
   letter-spacing: -2px;
-  line-height: 1.1;
+  line-height: 1.08;
   margin-top: 6px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -274,15 +390,16 @@ input[type="number"] {
 }
 
 .hero-sub {
-  font-size: 13px;
-  color: var(--text-tertiary);
-  margin-top: 8px;
+  font-size: var(--fs-footnote);
+  line-height: 1.7;
+  color: var(--text-secondary);
+  margin-top: 10px;
 }
 
 /* 收益行：净资产仍是唯一焦点，这里只用 22px 数字 + 留白分隔，不另起卡片 */
 .hero-pnl {
-  margin-top: 18px;
-  padding-top: 16px;
+  margin-top: 20px;
+  padding-top: 18px;
   border-top: 1px solid var(--border);
 }
 
@@ -294,34 +411,48 @@ input[type="number"] {
 }
 
 .hero-pnl-label {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 500;
   color: var(--text-secondary);
 }
 
+/* 收益档位切换 = 分段控件的小号版本：整条底 + 滑块材质，
+   和 .segmented 同一套语言，只是尺寸更小（不抢 hero 注意力）。 */
 .hero-pnl-tabs {
-  display: flex;
+  display: inline-flex;
   gap: 2px;
+  padding: 2px;
+  background: rgba(0, 0, 0, 0.045);
+  border-radius: var(--radius-sm);
 }
 
 .hero-pnl-tab {
-  padding: 3px 10px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-tertiary);
+  min-height: 28px; /* 桌面端点击目标下限 */
+  padding: 0 12px;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-secondary);
   background: transparent;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: calc(var(--radius-sm) - 2px);
   cursor: pointer;
+  transition: background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--spring);
 }
 
 .hero-pnl-tab:hover {
-  color: var(--text-secondary);
+  color: var(--text-primary);
+}
+
+.hero-pnl-tab:active {
+  transform: scale(0.96);
 }
 
 .hero-pnl-tab.is-active {
-  color: var(--accent);
-  background: var(--accent-soft);
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .hero-pnl-body {
@@ -329,7 +460,7 @@ input[type="number"] {
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
 .hero-pnl-body > div:first-child {
@@ -338,16 +469,19 @@ input[type="number"] {
 }
 
 .hero-pnl-value {
-  font-size: 22px;
+  font-family: var(--font-display);
+  font-size: 24px;
   font-weight: 500;
+  letter-spacing: -0.4px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .hero-pnl-sub {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
-  margin-top: 3px;
+  margin-top: 4px;
+  line-height: 1.5;
 }
 
 .hero-pnl-bars {
@@ -361,12 +495,13 @@ input[type="number"] {
   }
 }
 
+/* 指标带：纯留白分组（gap 32、无竖线），靠字级差退让 */
 .hero-metrics {
   display: flex;
   flex-wrap: wrap;
   gap: 32px;
-  margin-top: 20px;
-  padding-top: 16px;
+  margin-top: 22px;
+  padding-top: 18px;
   border-top: 1px solid var(--border);
 }
 
@@ -375,25 +510,41 @@ input[type="number"] {
 }
 
 .hero-metric-label {
-  font-size: 11px;
-  color: var(--text-tertiary);
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
 }
 
 .hero-metric-value {
-  font-size: 17px;
+  font-family: var(--font-display);
+  font-size: 19px;
   font-weight: 500;
+  letter-spacing: -0.3px;
   margin-top: 3px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .hero-metric-sub {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* hero 卡底部的一行补充说明：比指标带再退一档，不参与"三项对比"的阅读 */
+.hero-foot {
+  margin-top: 16px;
+  font-size: var(--fs-footnote);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.hero-foot-note {
+  margin-left: 8px;
+  font-size: var(--fs-caption);
+  color: var(--text-tertiary);
 }
 
 @media (max-width: 1100px) {
@@ -412,14 +563,18 @@ input[type="number"] {
   margin-bottom: 20px;
 }
 
-/* ---------- 控件 ---------- */
+/* ---------- 控件 ----------
+   点击目标：桌面端视觉高度 40px（.btn-lg 48px）。
+   视觉更小的图标按钮（.txn-del 等）用 ::after 透明外扩把可点区域补到 44px，
+   这样不用为了达标把按钮画胖 —— 视觉尺寸和点击尺寸可以分开。 */
 
 .btn {
-  height: 36px;
-  padding: 0 16px;
+  height: 40px;
+  min-width: var(--tap-min);
+  padding: 0 18px;
   border-radius: var(--radius-sm);
   border: none;
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
@@ -427,58 +582,91 @@ input[type="number"] {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: opacity 0.15s var(--ease), background 0.15s var(--ease);
+  transition: opacity var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--spring),
+    box-shadow var(--dur-fast) var(--ease);
   text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 按下即反馈，不等松手 */
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .btn-primary {
   background: var(--accent);
   color: #fff;
+  /* 主按钮是页面唯一的高饱和元素：给一点顶部内高光，避免大色块显得扁平 */
+  box-shadow: 0 1px 2px rgba(0, 60, 140, 0.24),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
 }
 
-.btn-primary:hover {
-  opacity: 0.85;
+.btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
 }
 
 .btn-primary:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+  box-shadow: none;
 }
 
 .btn-ghost {
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.09), 0 1px 2px rgba(0, 0, 0, 0.05);
   color: var(--text-primary);
 }
 
-.btn-ghost:hover {
+.btn-ghost:hover:not(:disabled) {
   background: rgba(0, 0, 0, 0.03);
 }
 
+.btn-ghost:active:not(:disabled) {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .btn-lg {
-  height: 44px;
-  font-size: 15px;
-  padding: 0 24px;
+  height: 48px;
+  font-size: var(--fs-subhead);
+  padding: 0 26px;
 }
 
 .input,
 .select {
-  height: 36px;
+  height: 40px;
   padding: 0 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: #fff;
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-family: inherit;
   color: var(--text-primary);
-  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+  transition: border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.input:hover:not(:focus),
+.select:hover:not(:focus) {
+  border-color: #d2d2d7;
 }
 
 .input:focus,
 .select:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.15);
+  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.16);
 }
 
 .field {
@@ -488,36 +676,48 @@ input[type="number"] {
 }
 
 .field-label {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-secondary);
   font-weight: 500;
 }
 
+/* 分段控件：Apple 标志性控件。轨道是压暗的凹槽，滑块是浮在上面的材质片 */
 .segmented {
   display: inline-flex;
-  background: #e9e9eb;
-  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.055);
+  border-radius: var(--radius-sm);
   padding: 2px;
   gap: 2px;
+  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.08);
 }
 
 .segmented button {
+  min-height: 36px;
   border: none;
   background: transparent;
-  padding: 6px 20px;
-  border-radius: 7px;
-  font-size: 13px;
+  padding: 0 20px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  font-size: var(--fs-footnote);
   font-weight: 500;
   font-family: inherit;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.15s var(--ease);
+  transition: background var(--dur-base) var(--spring),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--spring),
+    box-shadow var(--dur-base) var(--spring);
+}
+
+.segmented button:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .segmented button.active {
-  background: #fff;
+  background: var(--bg-surface);
   color: var(--text-primary);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  font-weight: 600;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.12),
+    inset 0 0.5px 0 var(--material-highlight);
 }
 
 .segmented button:disabled {
@@ -532,20 +732,29 @@ input[type="number"] {
 }
 
 .chip {
-  padding: 7px 14px;
-  border-radius: 999px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   background: #fff;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
+  font-weight: 500;
   font-family: inherit;
   cursor: pointer;
   color: var(--text-primary);
-  transition: all 0.15s var(--ease);
+  transition: background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--spring);
 }
 
-.chip:hover {
+.chip:hover:not(.active) {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.chip:active {
+  transform: scale(0.96);
 }
 
 .chip.active {
@@ -561,20 +770,22 @@ input[type="number"] {
   margin: 0 auto;
 }
 
+/* 录入金额 = 该页唯一 hero：细字重 + Display 光学尺寸 */
 .amount-input {
   width: 100%;
   border: none;
   background: transparent;
-  font-size: 48px;
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
+  font-size: 52px;
   font-weight: 400;
-  font-family: inherit;
-  letter-spacing: -1.5px;
+  letter-spacing: -1.8px;
   text-align: center;
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
   border-bottom: 2px solid var(--border);
   padding: 8px 0;
-  transition: border-color 0.2s var(--ease);
+  transition: border-color var(--dur-base) var(--ease);
 }
 
 .amount-input:focus {
@@ -593,7 +804,7 @@ input[type="number"] {
   margin-top: -2px;
   padding-top: 12px;
   border-top: 1px dashed var(--border);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   line-height: 1.7;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
@@ -605,7 +816,7 @@ input[type="number"] {
 }
 
 .form-summary .form-summary-strong {
-  font-size: 15px;
+  font-size: var(--fs-body);
 }
 
 .form-grid {
@@ -645,7 +856,7 @@ input[type="number"] {
 }
 
 .cat-strip-hint {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   font-weight: 400;
   color: var(--text-tertiary);
 }
@@ -682,6 +893,8 @@ input[type="number"] {
 }
 
 .pace-cell.lead .pace-value {
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
   font-size: 40px;
   font-weight: 400;
   letter-spacing: -1.2px;
@@ -694,11 +907,12 @@ input[type="number"] {
 }
 
 .pace-label {
-  font-size: 11px;
-  color: var(--text-tertiary);
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
 }
 
 .pace-value {
+  font-family: var(--font-display);
   font-size: 19px;
   font-weight: 600;
   line-height: 1.2;
@@ -724,7 +938,7 @@ input[type="number"] {
 }
 
 .pace-sub {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -751,18 +965,24 @@ input[type="number"] {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding: 9px 11px 10px;
+  padding: 10px 12px 11px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--bg-surface);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
+  transition: border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--spring);
 }
 
 .cat-pill:hover:not(:disabled) {
   border-color: var(--accent);
+}
+
+.cat-pill:active:not(:disabled) {
+  transform: scale(0.975);
 }
 
 .cat-pill.active {
@@ -789,7 +1009,7 @@ input[type="number"] {
 }
 
 .cat-pill-name {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -798,7 +1018,7 @@ input[type="number"] {
 
 .cat-pill-amt {
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -827,7 +1047,7 @@ input[type="number"] {
 }
 
 .cat-pill-meta {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -842,8 +1062,15 @@ input[type="number"] {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 11px 4px;
+  padding: 12px 4px;
   border-bottom: 1px solid var(--border);
+  border-radius: 8px;
+  /* hover 只给极轻的表面反馈，不位移、不描边——财务列表要稳，不能像按钮 */
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.txn-row:hover {
+  background: rgba(0, 0, 0, 0.022);
 }
 
 .txn-row:last-child {
@@ -854,7 +1081,7 @@ input[type="number"] {
   width: 84px;
   flex-shrink: 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-variant-numeric: tabular-nums;
 }
 
@@ -867,7 +1094,7 @@ input[type="number"] {
 .txn-note {
   flex: 1;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -875,7 +1102,7 @@ input[type="number"] {
 
 .txn-account {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
 }
 
@@ -887,24 +1114,44 @@ input[type="number"] {
   font-variant-numeric: tabular-nums;
 }
 
-.txn-del {
+/* 行内图标按钮：视觉 28px，但用 ::after 透明外扩把可点区域补到 44px。
+   这样不用为了达标把按钮画胖——视觉尺寸和点击尺寸可以分开。 */
+.txn-del,
+.txn-edit {
+  position: relative;
   flex-shrink: 0;
   width: 28px;
   height: 28px;
   border: none;
   background: transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   color: var(--text-tertiary);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   opacity: 0;
-  transition: opacity 0.15s var(--ease), background 0.15s var(--ease),
-    color 0.15s var(--ease);
+  transition: opacity var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--spring);
 }
 
-.txn-row:hover .txn-del {
+.txn-del::after,
+.txn-edit::after {
+  content: "";
+  position: absolute;
+  inset: -8px; /* 28 + 8×2 = 44px 可点区域 */
+}
+
+.txn-del:active,
+.txn-edit:active {
+  transform: scale(0.9);
+}
+
+.txn-row:hover .txn-del,
+.txn-row:hover .txn-edit,
+.txn-del:focus-visible,
+.txn-edit:focus-visible {
   opacity: 1;
 }
 
@@ -913,63 +1160,53 @@ input[type="number"] {
   color: var(--danger);
 }
 
-.txn-edit {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border: none;
-  background: transparent;
-  border-radius: 6px;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  transition: opacity 0.15s var(--ease), background 0.15s var(--ease),
-    color 0.15s var(--ease);
-}
-
-.txn-row:hover .txn-edit {
-  opacity: 1;
-}
-
 .txn-edit:hover {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+/* 触屏/无悬停设备：行内操作常驻显示，否则根本点不到 */
+@media (hover: none) {
+  .txn-del,
+  .txn-edit {
+    opacity: 1;
+  }
 }
 
 /* ---------- 流水按日分组 ---------- */
 .txn-groups {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .txn-group {
-  border: 1px solid var(--border);
   border-radius: var(--radius-md);
   overflow: hidden;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
+/* 分组头 = 内嵌的浅色条。刻意用实色 --bg-page 而非半透明材质：
+   半透明材质叠在白卡上会显得发灰发脏 */
 .txn-group-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 14px;
-  background: var(--bg-sidebar);
-  border-bottom: 1px solid var(--border);
+  padding: 10px 16px;
+  background: var(--bg-page);
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 
 .txn-group-date {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 600;
   color: var(--text-secondary);
 }
 
 .txn-group-sum {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -983,8 +1220,8 @@ input[type="number"] {
 }
 
 .txn-group .txn-row {
-  padding-left: 14px;
-  padding-right: 14px;
+  padding-left: 16px;
+  padding-right: 16px;
 }
 
 /* ---------- 空态 / 占位 ---------- */
@@ -996,13 +1233,13 @@ input[type="number"] {
 }
 
 .empty-title {
-  font-size: 15px;
+  font-size: var(--fs-body);
   font-weight: 500;
   margin-bottom: 6px;
 }
 
 .empty-sub {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-tertiary);
 }
 
@@ -1032,13 +1269,13 @@ input[type="number"] {
 }
 
 .placeholder-title {
-  font-size: 18px;
+  font-size: var(--fs-title);
   font-weight: 600;
   margin-bottom: 8px;
 }
 
 .placeholder-desc {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-secondary);
   line-height: 1.7;
 }
@@ -1050,29 +1287,32 @@ input[type="number"] {
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-caption);
   font-weight: 500;
 }
 
-/* ---------- 提示条 ---------- */
+/* ---------- 提示条 ----------
+   成功提示刻意用 --status-good（teal）而不是 --fall（跌绿）：
+   「保存成功」不是「下跌」，两件事共用一个颜色会让涨跌语义变脏。 */
 
 .toast {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 12px 16px;
   border-radius: var(--radius-sm);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
+  line-height: 1.5;
   margin-bottom: 16px;
 }
 
 .toast-success {
-  background: rgba(24, 160, 88, 0.08);
-  color: var(--fall);
+  background: rgba(14, 165, 165, 0.09);
+  color: #0b7c7c;
 }
 
 .toast-error {
-  background: rgba(255, 59, 48, 0.08);
+  background: rgba(255, 59, 48, 0.09);
   color: var(--danger);
 }
 
@@ -1087,12 +1327,110 @@ input[type="number"] {
   }
 }
 
+/* 减少动态效果：位移/缩放类动画降级为瞬时，保留必要的状态变化。
+   只关 transition 不够 —— 入场关键帧动画也要停，否则页面切换仍会闪。 */
 @media (prefers-reduced-motion: reduce) {
-  * {
-    transition: none !important;
-    animation: none !important;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important; /* stagger 延迟也要清零，否则静态用户仍要等 */
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
   }
 }
+
+/* 减少透明度：材质退回实色。
+   不加这条的话，关掉「减少透明度」的用户仍会看到半透明侧栏压在内容上。 */
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar,
+  .hold-sort,
+  .modal-mask {
+    background: var(--bg-page);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .modal {
+    background: var(--bg-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+/* 增强对比：把靠投影/表面差表达的层级换成明确的边框 */
+@media (prefers-contrast: more) {
+  .card,
+  .txn-group,
+  .modal {
+    box-shadow: none;
+    border: 1px solid var(--text-secondary);
+  }
+  .nav-item.active {
+    outline: 2px solid var(--accent);
+  }
+  .btn-ghost {
+    border: 1px solid var(--text-secondary);
+  }
+  .hero-dec,
+  .hero-sub,
+  .hero-metric-label,
+  .hero-metric-sub,
+  .pace-label,
+  .pace-sub {
+    color: var(--text-secondary);
+  }
+}
+
+/* ---------- 列表进场 stagger（2026-12-20）----------
+   重复项挂载时逐个淡入，让"列表是活的一批"而不是硬切出现。
+   纯 CSS nth-child 错峰，不引入 JS：动画只在元素创建时跑一次，
+   后续 hover / 筛选重渲染不会重播（除非 key 变化，那本来就该重播）。
+   幅度克制：8px 上移 + 260ms，末项延迟封顶 240ms，不让用户等。 */
+@keyframes rowIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    /* none 而非 translateY(0)：动画结束后不残留 containing block，
+       避免影响子元素的 absolute 定位与 z-index 层叠 */ 
+    transform: none;
+  }
+}
+
+/* 流水行：按日分组内错峰（每组重新从 0 计） */
+.txn-group .txn-row,
+.txn-list > .txn-row {
+  animation: rowIn var(--dur-base) var(--spring) both;
+}
+.txn-group .txn-row:nth-child(1),
+.txn-list > .txn-row:nth-child(1) { animation-delay: 0ms; }
+.txn-group .txn-row:nth-child(2),
+.txn-list > .txn-row:nth-child(2) { animation-delay: 30ms; }
+.txn-group .txn-row:nth-child(3),
+.txn-list > .txn-row:nth-child(3) { animation-delay: 60ms; }
+.txn-group .txn-row:nth-child(4),
+.txn-list > .txn-row:nth-child(4) { animation-delay: 90ms; }
+.txn-group .txn-row:nth-child(5),
+.txn-list > .txn-row:nth-child(5) { animation-delay: 120ms; }
+.txn-group .txn-row:nth-child(n + 6) {
+  animation-delay: 150ms; /* 第 6 项起统一封顶，长列表不会越滚越慢 */
+}
+
+/* 持仓标的、账户行、分类胶囊同款语言（幅度更小） */
+.asset-item,
+.account-row,
+.cat-pill {
+  animation: rowIn var(--dur-base) var(--spring) both;
+}
+.asset-item:nth-child(2), .account-row:nth-child(2), .cat-pill:nth-child(2) { animation-delay: 30ms; }
+.asset-item:nth-child(3), .account-row:nth-child(3), .cat-pill:nth-child(3) { animation-delay: 60ms; }
+.asset-item:nth-child(4), .account-row:nth-child(4), .cat-pill:nth-child(4) { animation-delay: 90ms; }
+.asset-item:nth-child(5), .account-row:nth-child(5), .cat-pill:nth-child(5) { animation-delay: 120ms; }
+.asset-item:nth-child(n + 6), .account-row:nth-child(n + 6), .cat-pill:nth-child(n + 6) { animation-delay: 150ms; }
 
 /* ---------- 持仓 / 复盘 ---------- */
 
@@ -1120,19 +1458,22 @@ input[type="number"] {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 4px 8px 10px;
+  padding: 8px 8px 10px;
   margin-bottom: 4px;
-  border-bottom: 1px solid var(--border);
   /* 列表可滚动（.mv-list 有 max-height + overflow-y）——排序栏必须吸顶，
-     否则标的多了往下滚就找不到排序控件了。背景要不透明，否则会透出下面的卡片 */
+     否则标的多了往下滚就找不到排序控件了。
+     吸顶 = chrome 层，上材质：内容从它下方滚过 */
   position: sticky;
   top: -8px; /* 抵消 .mv-list 的 padding: 8px，让吸顶后无缝 */
   z-index: 2;
-  background: var(--bg-surface);
+  background: var(--material-thick);
+  backdrop-filter: var(--blur-chrome);
+  -webkit-backdrop-filter: var(--blur-chrome);
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 
 .hold-sort-label {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   margin-right: 2px;
 }
@@ -1144,7 +1485,7 @@ input[type="number"] {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   line-height: 1.6;
   color: var(--text-secondary);
   background: var(--accent-soft);
@@ -1158,7 +1499,7 @@ input[type="number"] {
 }
 
 .hold-pending-note {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   white-space: nowrap;
 }
@@ -1167,20 +1508,28 @@ input[type="number"] {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 4px 10px;
+  min-height: 28px; /* 桌面端点击目标下限 */
+  padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-caption);
+  font-weight: 500;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.15s var(--ease);
+  transition: background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--spring);
 }
 
 .hold-sort-chip:hover:not(.active) {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.hold-sort-chip:active {
+  transform: scale(0.95);
 }
 
 .hold-sort-chip.active {
@@ -1190,7 +1539,7 @@ input[type="number"] {
 }
 
 .hold-sort-arrow {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   line-height: 1;
 }
 
@@ -1199,11 +1548,17 @@ input[type="number"] {
   border-radius: var(--radius-sm);
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
+  transition: background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--spring);
 }
 
 .asset-item:hover {
   background: rgba(0, 0, 0, 0.03);
+}
+
+.asset-item:active {
+  transform: scale(0.99);
 }
 
 .asset-item.active {
@@ -1222,7 +1577,7 @@ input[type="number"] {
   background: transparent;
   border-radius: var(--radius-sm);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   cursor: pointer;
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
@@ -1243,6 +1598,8 @@ input[type="number"] {
 
 /* 页内 hero（持仓当前市值等）：和首页 .hero-value 同一语言的缩小版 */
 .stat-hero {
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
   font-size: 40px;
   font-weight: 400;
   letter-spacing: -1.2px;
@@ -1261,14 +1618,17 @@ input[type="number"] {
 }
 
 .asset-hero-pnl-value {
-  font-size: 20px;
+  font-family: var(--font-display);
+  font-size: var(--fs-title);
   font-weight: 500;
+  letter-spacing: -0.3px;
   margin-top: 6px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .stat-mid {
+  font-family: var(--font-display);
   font-size: 19px;
   font-weight: 600;
   letter-spacing: -0.3px;
@@ -1279,7 +1639,7 @@ input[type="number"] {
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
 }
 
 .table th {
@@ -1305,7 +1665,7 @@ input[type="number"] {
   display: inline-block;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--fs-caption);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -1329,12 +1689,14 @@ input[type="number"] {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 16px;
+  padding: 14px 18px;
   border-radius: var(--radius-md);
-  background: #fff8e6;
-  border: 1px solid #ffe9b3;
+  background: #fff9ec;
+  box-shadow: 0 0 0 0.5px rgba(217, 119, 6, 0.22), 0 1px 2px rgba(217, 119, 6, 0.06);
   margin-bottom: 16px;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
+  line-height: 1.6;
+  color: var(--text-primary);
 }
 
 .range-bar {
@@ -1346,7 +1708,7 @@ input[type="number"] {
 
 .mini-link {
   color: var(--accent);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 400;
   text-decoration: none;
   display: inline-flex;
@@ -1358,10 +1720,22 @@ input[type="number"] {
   background: none;
   padding: 0;
   font-family: inherit;
+  /* 文字链接的点击目标靠 padding 外扩，不改变视觉 */
+  position: relative;
+}
+
+.mini-link::after {
+  content: "";
+  position: absolute;
+  inset: -10px -6px;
 }
 
 .mini-link:hover {
   opacity: 0.75;
+}
+
+.mini-link:active {
+  opacity: 0.55;
 }
 
 @media (max-width: 1100px) {
@@ -1378,48 +1752,59 @@ input[type="number"] {
   }
 }
 
-/* ---------- 弹窗 ---------- */
+/* ---------- 弹窗 ----------
+   浮层 = 最厚的材质层。遮罩用更深的暗化 + 少量模糊，
+   让下面的内容"退后"而不是简单变黑。 */
+
 .modal-mask {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.32);
+  background: rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 100;
-  animation: fadeIn 0.15s ease;
+  animation: fadeIn var(--dur-base) var(--ease);
 }
 
 .modal {
-  background: var(--bg-surface);
+  background: var(--material-pop);
+  backdrop-filter: var(--blur-pop);
+  -webkit-backdrop-filter: var(--blur-pop);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
   width: 420px;
   max-width: calc(100vw - 48px);
   max-height: calc(100vh - 96px);
   overflow-y: auto;
-  padding: 24px;
-  animation: slideUp 0.2s ease;
+  padding: 28px;
+  /* 弹簧曲线、临界阻尼（无 overshoot）。缩放 + 位移一起做，
+     比纯位移更接近"从触发处弹出"的感觉 */
+  animation: modalIn var(--dur-slow) var(--spring);
 }
 
 .modal-title {
-  font-size: 17px;
+  font-family: var(--font-display);
+  font-size: var(--fs-title);
   font-weight: 600;
-  margin-bottom: 4px;
+  letter-spacing: -0.3px;
+  margin-bottom: 6px;
 }
 
 .modal-sub {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-secondary);
-  margin-bottom: 20px;
-  line-height: 1.5;
+  margin-bottom: 22px;
+  line-height: 1.6;
 }
 
 .modal-actions {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  margin-top: 20px;
+  margin-top: 24px;
 }
 
 @keyframes fadeIn {
@@ -1431,6 +1816,34 @@ input[type="number"] {
   }
 }
 
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* 退场：比进场略快（退场不该让人等），向下收一点点。
+   用 forwards 保持末态，避免 onClose 卸载前闪回全不透明。 */
+.modal-mask.is-closing {
+  animation: maskOut var(--dur-fast) var(--ease) forwards;
+}
+.modal.is-closing {
+  animation: modalOut var(--dur-fast) var(--ease) forwards;
+}
+@keyframes maskOut {
+  to { opacity: 0; }
+}
+@keyframes modalOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(8px) scale(0.98); }
+}
+
+/* 保留旧名，避免任何还在引用 slideUp 的地方失效 */
 @keyframes slideUp {
   from {
     opacity: 0;
@@ -1446,7 +1859,7 @@ input[type="number"] {
 .account-row {
   display: flex;
   align-items: center;
-  padding: 10px 0;
+  padding: 12px 0;
   border-bottom: 1px solid var(--border);
   gap: 12px;
 }
@@ -1456,19 +1869,21 @@ input[type="number"] {
 }
 
 .account-name {
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-weight: 500;
   flex: 1;
 }
 
 .account-opening {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
 }
 
 .account-balance {
-  font-size: 16px;
+  font-family: var(--font-display);
+  font-size: var(--fs-subhead);
   font-weight: 600;
+  letter-spacing: -0.2px;
   font-variant-numeric: tabular-nums;
   min-width: 110px;
   text-align: right;
@@ -1485,14 +1900,14 @@ input[type="number"] {
 
 .holding-row .input,
 .holding-row .select {
-  height: 34px;
+  height: 36px;
   padding: 0 8px;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   width: 100%;
 }
 
 .holding-name {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   margin: -2px 0 8px 84px;
   white-space: nowrap;
@@ -1505,7 +1920,7 @@ input[type="number"] {
   background: none;
   color: var(--text-tertiary);
   cursor: pointer;
-  font-size: 16px;
+  font-size: var(--fs-subhead);
   line-height: 1;
   padding: 4px;
   border-radius: 6px;
@@ -1525,37 +1940,43 @@ input[type="number"] {
 }
 
 .retire-progress-label {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-secondary);
   margin-bottom: 4px;
 }
 
 .retire-progress-pct {
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
   font-size: 52px;
   font-weight: 400;
   letter-spacing: -1.5px;
   line-height: 1.15;
+  font-variant-numeric: tabular-nums;
 }
 
 .retire-progress-status {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-secondary);
   text-align: right;
 }
 
+/* 进度条：轨道是压暗的凹槽，填充用实色 accent（不渐变 ——
+   渐变会让"进度到哪"看起来不准）。 */
 .retire-progress-bar {
   position: relative;
-  height: 14px;
-  background: var(--bg-sidebar);
-  border-radius: 7px;
-  margin: 16px 0 8px;
+  height: 12px;
+  background: rgba(0, 0, 0, 0.06);
+  border-radius: var(--radius-pill);
+  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.08);
+  margin: 18px 0 10px;
 }
 
 .retire-progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, var(--accent-soft), var(--accent));
-  border-radius: 7px;
-  transition: width 0.4s var(--ease);
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  transition: width var(--dur-slow) var(--spring);
 }
 
 .retire-milestone-mark {
@@ -1567,18 +1988,21 @@ input[type="number"] {
   background: var(--bg-surface);
   border: 2px solid var(--text-tertiary);
   border-radius: 50%;
-  transition: all 0.2s var(--ease);
+  transition: border-color var(--dur-base) var(--ease),
+    background var(--dur-base) var(--ease),
+    transform var(--dur-base) var(--spring);
 }
 
 .retire-milestone-mark.reached {
-  border-color: var(--rise);
-  background: var(--rise);
+  border-color: var(--accent);
+  background: var(--accent);
+  transform: translate(-50%, -50%) scale(1.15);
 }
 
 .retire-progress-legend {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   margin-top: 4px;
 }
@@ -1602,11 +2026,11 @@ input[type="number"] {
 
 .retire-eta-row span {
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
 }
 
 .retire-eta-row b {
-  font-size: 16px;
+  font-size: var(--fs-subhead);
 }
 
 .retire-eta-big b {
@@ -1621,13 +2045,16 @@ input[type="number"] {
   margin-top: 12px;
 }
 
+/* 里程碑卡是「白卡内的内嵌块」，必须用实色 --bg-page。
+   用半透明材质叠在白底上会发灰——材质只属于 chrome 层，不进内容层。 */
 .retire-milestone-card {
-  padding: 14px 10px;
-  border-radius: var(--radius-md);
-  background: var(--bg-sidebar);
+  padding: 16px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-page);
   text-align: center;
-  opacity: 0.5;
-  transition: opacity 0.2s var(--ease);
+  opacity: 0.55;
+  transition: opacity var(--dur-base) var(--ease),
+    background var(--dur-base) var(--ease);
 }
 
 .retire-milestone-card.reached {
@@ -1636,18 +2063,21 @@ input[type="number"] {
 }
 
 .retire-milestone-pct {
-  font-size: 20px;
-  font-weight: 700;
+  font-family: var(--font-display);
+  font-size: var(--fs-title);
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  font-variant-numeric: tabular-nums;
 }
 
 .retire-milestone-label {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 600;
   margin: 4px 0;
 }
 
 .retire-milestone-desc {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   line-height: 1.4;
 }
@@ -1659,7 +2089,7 @@ input[type="number"] {
 }
 
 .section-divider {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 600;
   color: var(--text-secondary);
   margin: 18px 0 10px;
@@ -1680,7 +2110,7 @@ input[type="number"] {
    刻意做成弱提示而不是警示条——它是可选能力，不该抢主按钮的注意力。 */
 .ai-hint-btn {
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   line-height: 1;
   color: var(--text-tertiary);
   background: transparent;
@@ -1712,7 +2142,7 @@ input[type="number"] {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   line-height: 1.6;
   color: var(--text-primary);
   background: var(--bg-page);
@@ -1731,7 +2161,7 @@ input[type="number"] {
   border: none;
   background: transparent;
   color: var(--text-tertiary);
-  font-size: 16px;
+  font-size: var(--fs-subhead);
   line-height: 1;
   padding: 0 2px;
   cursor: pointer;
@@ -1743,7 +2173,7 @@ input[type="number"] {
 }
 
 .profile-empty {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   line-height: 1.6;
   padding: 10px 12px;
@@ -1753,7 +2183,7 @@ input[type="number"] {
 
 /* 图标按钮（配合 .btn 使用，正方形） */
 .btn-icon {
-  width: 36px;
+  width: var(--tap-min);
   padding: 0;
   flex: none;
 }
@@ -1762,7 +2192,7 @@ input[type="number"] {
    外层 .chat-msg 带了 white-space: pre-wrap 用于用户原文发什么就显示什么，
    但 Markdown 自己负责段落与换行，不重置会出现莫名的空白 */
 .chat-md {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   line-height: 1.7;
   color: var(--text-primary);
   word-break: break-word;
@@ -1781,7 +2211,7 @@ input[type="number"] {
 .chat-md h1,
 .chat-md h2,
 .chat-md h3 {
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-weight: 600;
   margin: 14px 0 6px;
   line-height: 1.5;
@@ -1815,7 +2245,7 @@ input[type="number"] {
   background: rgba(0, 0, 0, 0.05);
   padding: 1px 5px;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: var(--fs-caption);
 }
 
 .chat-md blockquote {
@@ -1834,7 +2264,7 @@ input[type="number"] {
 .chat-md table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1934,7 +2364,7 @@ input[type="number"] {
 }
 
 .advisor-verdict {
-  font-size: 15px;
+  font-size: var(--fs-body);
   font-weight: 600;
   color: var(--text-primary);
   line-height: 1.5;
@@ -1944,7 +2374,7 @@ input[type="number"] {
 .advisor-rating {
   flex-shrink: 0;
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: var(--fs-caption);
 }
 
 .advisor-num-grid {
@@ -1960,12 +2390,13 @@ input[type="number"] {
 }
 
 .advisor-num-label {
-  font-size: 11px;
+  font-size: var(--fs-caption);
   color: var(--text-secondary);
 }
 
 .advisor-num-value {
-  font-size: 18px;
+  font-family: var(--font-display);
+  font-size: var(--fs-title);
   font-weight: 600;
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
@@ -1991,7 +2422,7 @@ input[type="number"] {
 }
 
 .advisor-onething-label {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   font-weight: 600;
   color: var(--accent);
   letter-spacing: 0.5px;
@@ -1999,13 +2430,13 @@ input[type="number"] {
 }
 
 .advisor-onething-action {
-  font-size: 15px;
+  font-size: var(--fs-body);
   font-weight: 600;
   line-height: 1.5;
 }
 
 .advisor-onething-why {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-secondary);
   margin-top: 6px;
   line-height: 1.5;
@@ -2014,7 +2445,7 @@ input[type="number"] {
 /* 体检行内数字与参考区间 */
 .advisor-check-num {
   margin-left: auto;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 600;
 }
 
@@ -2024,7 +2455,7 @@ input[type="number"] {
 }
 
 .advisor-label {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 500;
   color: var(--text-secondary);
   margin-bottom: 8px;
@@ -2053,13 +2484,13 @@ input[type="number"] {
 }
 
 .advisor-item-title {
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .advisor-item-desc {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-secondary);
   line-height: 1.6;
   margin-top: 4px;
@@ -2080,14 +2511,14 @@ input[type="number"] {
 }
 
 .advisor-focus-title {
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-weight: 500;
   color: var(--text-primary);
   line-height: 1.5;
 }
 
 .advisor-focus-why {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-secondary);
   line-height: 1.6;
   margin-top: 3px;
@@ -2096,7 +2527,7 @@ input[type="number"] {
 /* 解析失败兜底：原始 JSON 收进折叠区，别铺屏 */
 .advisor-raw-box > summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   margin-bottom: 8px;
 }
@@ -2105,7 +2536,7 @@ input[type="number"] {
   margin: 0;
   max-height: 320px;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -2131,7 +2562,7 @@ input[type="number"] {
   border-top: 1px solid var(--border);
   background: transparent;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 500;
   color: var(--text-secondary);
   cursor: pointer;
@@ -2144,7 +2575,7 @@ input[type="number"] {
 
 .advisor-caret {
   display: inline-block;
-  font-size: 15px;
+  font-size: var(--fs-body);
   line-height: 1;
   color: var(--text-tertiary);
   transition: transform 0.2s var(--ease);
@@ -2165,7 +2596,7 @@ input[type="number"] {
 }
 
 .advisor-suggest-label {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   margin-bottom: 8px;
 }
@@ -2182,7 +2613,7 @@ input[type="number"] {
   border-radius: 999px;
   background: var(--bg-surface);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
@@ -2202,7 +2633,7 @@ input[type="number"] {
 
 /* AI 引用的数据出处，便于用户核对——也是「不许瞎编」的可见约束 */
 .advisor-item-basis {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   line-height: 1.5;
   margin-top: 5px;
@@ -2212,7 +2643,7 @@ input[type="number"] {
 
 /* 免责声明 */
 .advisor-disclaimer {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   margin-top: 20px;
   padding-top: 16px;
@@ -2229,7 +2660,7 @@ input[type="number"] {
 }
 
 .advisor-chat-title {
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 600;
   letter-spacing: 0.2px;
   color: var(--text-secondary);
@@ -2248,7 +2679,7 @@ input[type="number"] {
 .chat-msg {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -2269,7 +2700,7 @@ input[type="number"] {
 }
 
 .chat-status {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-tertiary);
   margin-bottom: 8px;
 }

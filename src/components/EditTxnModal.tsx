@@ -1,4 +1,5 @@
 import { useState } from "react";
+import ModalShell from "./ModalShell";
 import { updateTransaction } from "../lib/db";
 import { fmtMoney } from "../lib/format";
 import type { Account, Category, Transaction, TxnType } from "../lib/types";
@@ -87,8 +88,7 @@ export default function EditTxnModal({
   }
 
   return (
-    <div className="modal-mask" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <ModalShell onClose={onClose}>
         <div className="modal-title">编辑流水</div>
         <div className="modal-sub">
           {txn.date} · {type === "transfer" ? "转账" : txn.category_name ?? "未分类"} ¥
@@ -223,7 +223,6 @@ export default function EditTxnModal({
             {saving ? "保存中…" : "保存"}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

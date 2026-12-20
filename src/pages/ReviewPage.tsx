@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import Chart from "../components/Chart";
+import ModalShell from "../components/ModalShell";
 import AdvisorReport, { type AdvisorContent } from "../components/AdvisorReport";
 import Markdown from "../components/Markdown";
 import { SEARCH_PROVIDERS } from "../lib/webSearch";
@@ -1402,8 +1403,7 @@ export default function ReviewPage() {
       </div>
 
       {showSettings && (
-        <div className="modal-mask" onClick={() => setShowSettings(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <ModalShell onClose={() => setShowSettings(false)}>
             <div className="modal-title">AI 理财顾问设置</div>
             <div className="modal-sub">
               填写你自己的 OpenAI 兼容接口。配置仅保存在本机（
@@ -1578,8 +1578,7 @@ export default function ReviewPage() {
                 保存并分析
               </button>
             </div>
-          </div>
-        </div>
+        </ModalShell>
       )}
     </div>
   );

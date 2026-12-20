@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Chart from "../components/Chart";
+import ModalShell from "../components/ModalShell";
 import ReconcileModal from "../components/ReconcileModal";
 import { IconChevronRight, IconPlus } from "../components/Icons";
 import {
@@ -16,6 +17,7 @@ import {
   mergeSeries,
   monthRealized,
   navCoverageByDate,
+  pnlPendingHint,
   type PnlGranularity,
   type ValuePoint,
 } from "../lib/analytics";
@@ -438,10 +440,11 @@ export default function DashboardPage() {
   const pnlSub = (() => {
     if (!pnlCurrent) return "";
     if (granularity === "day") {
-      const pending =
-        inv.latestAsOf > inv.settledAsOf
-          ? ` · ${inv.latestAsOf.slice(5)} 待结算（${(inv.latestRatio * 100).toFixed(0)}%）`
-          : "";
+      const pending = pnlPendingHint(
+        inv.settledAsOf,
+        inv.latestAsOf,
+        inv.latestRatio
+      );
       return `${inv.settledAsOf} 已结算 · 覆盖 ${(inv.settledRatio * 100).toFixed(1)}% 持仓市值${pending}`;
     }
     const flow =
@@ -667,6 +670,10 @@ export default function DashboardPage() {
             </div>
           </div>
         )}
+        {/* 指标带只放三格：收入 / 支出 / 结余。
+            「本月投资已实现」不属于收支口径（它不计入现金结余），
+            塞进这排会被误读成"和收入支出平级的第三笔"，
+            所以挪到下方一行独立说明 —— 少一格，层级反而更清楚。 */}
         <div className="hero-metrics">
           <div className="hero-metric">
             <div className="hero-metric-label">本月收入</div>
@@ -693,21 +700,21 @@ export default function DashboardPage() {
             </div>
             <div className="hero-metric-sub">收入 − 支出</div>
           </div>
-          <div className="hero-metric">
-            <div className="hero-metric-label">本月投资已实现</div>
-            <div
-              className={`hero-metric-value num ${
-                invRealized > 0
-                  ? "text-rise"
-                  : invRealized < 0
-                  ? "text-fall"
-                  : ""
-              }`}
-            >
-              {invRealized >= 0 ? "+" : "-"}¥{fmtMoney(Math.abs(invRealized))}
-            </div>
-            <div className="hero-metric-sub">清仓盈亏，不计入现金结余</div>
-          </div>
+        </div>
+        <div className="hero-foot">
+          本月投资已实现{" "}
+          <span
+            className={`num ${
+              invRealized > 0
+                ? "text-rise"
+                : invRealized < 0
+                ? "text-fall"
+                : ""
+            }`}
+          >
+            {invRealized >= 0 ? "+" : "-"}¥{fmtMoney(Math.abs(invRealized))}
+          </span>
+          <span className="hero-foot-note">清仓盈亏，不计入现金结余</span>
         </div>
       </div>
 
@@ -844,12 +851,7 @@ export default function DashboardPage() {
         />
       )}
       {showOpening && (
-        <div className="modal-mask" onClick={() => setShowOpening(false)}>
-          <div
-            className="modal"
-            style={{ width: 540 }}
-            onClick={(e) => e.stopPropagation()}
-          >
+        <ModalShell onClose={() => setShowOpening(false)} width={540}>
             <div className="modal-title">设置初始资产</div>
             <div className="modal-sub">
               填你开始记账那一刻的实际情况：现金类填账户余额，
@@ -995,8 +997,7 @@ export default function DashboardPage() {
                 {savingOpening ? "保存中…" : "保存"}
               </button>
             </div>
-          </div>
-        </div>
+        </ModalShell>
       )}
     </div>
   );

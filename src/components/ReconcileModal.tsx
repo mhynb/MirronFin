@@ -1,4 +1,5 @@
 import { useState } from "react";
+import ModalShell from "./ModalShell";
 import { setOpeningBalance } from "../lib/db";
 import { fmtMoney } from "../lib/format";
 import type { Account } from "../lib/types";
@@ -93,8 +94,7 @@ export default function ReconcileModal({
   }
 
   return (
-    <div className="modal-mask" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <ModalShell onClose={onClose}>
         <div className="modal-title">按当前余额校准</div>
         <div className="modal-sub">
           填每个账户现在的真实余额，系统会调整期初余额使派生值对齐。
@@ -215,7 +215,6 @@ export default function ReconcileModal({
             {saving ? "保存中…" : "校准"}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

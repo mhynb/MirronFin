@@ -10,6 +10,7 @@ import {
   mergeSeries,
   navCoverageByDate,
   parseLatestNavFromHtml,
+  pnlPendingHint,
 } from "../src/lib/analytics.ts";
 
 const navs = [
@@ -241,4 +242,25 @@ test("半齐状态不算结算完成，允许后续重试", () => {
   assert.equal(allNavsSettled(Array(24).fill(expected), expected), true);
   assert.equal(allNavsSettled([], expected), false);
   assert.equal(allNavsSettled([expected, null], expected), false);
+});
+
+test("周末不再挂「待结算」提示，工作日保留进度", () => {
+  const settled = "2026-12-10";
+  const latest = "2026-12-11";
+  assert.equal(
+    pnlPendingHint(settled, latest, 0.8256, new Date("2026-12-12T12:00:00Z")),
+    " · 周末休市，下一批净值待公布"
+  );
+  assert.equal(
+    pnlPendingHint(settled, latest, 0.8256, new Date("2026-12-13T12:00:00Z")),
+    " · 周末休市，下一批净值待公布"
+  );
+  assert.equal(
+    pnlPendingHint(settled, latest, 0.8256, new Date("2026-12-11T12:00:00Z")),
+    " · 12-11 待结算（83%）"
+  );
+  assert.equal(
+    pnlPendingHint(settled, settled, 1, new Date("2026-12-12T12:00:00Z")),
+    ""
+  );
 });
